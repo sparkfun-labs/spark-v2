@@ -8,7 +8,8 @@
  * Spark design system (Figma "Mode 1" tokens).
  * Light is the default theme with extra contrast; dark mirrors the Figma values.
  */
-:root {
+:root,
+[data-theme='light'] {
   color-scheme: light;
   /* Warm ivory page (not white) with pure white cards on top, so surfaces read as layers without looking grey. */
   --bg: #faf7f2;
