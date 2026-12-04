@@ -1,7 +1,37 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
+
+/**
+ * Local dev only: answers POST /api/wrapped with the same code as the Pages Function (functions/api/wrapped.ts),
+ * which Vite doesn't run. Keys come from .env.local and stay on this machine.
+ */
+function wrappedDevApi(env: Record<string, string>): Plugin {
+  return {
+    name: 'wrapped-dev-api',
+    configureServer(server) {
+      server.middlewares.use('/api/wrapped', async (req, res) => {
+        let raw = ''
+        for await (const chunk of req) raw += chunk
+        res.setHeader('Content-Type', 'application/json')
+        try {
+          const wallet = String(JSON.parse(raw || '{}').wallet ?? '')
+          if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) {
+            res.statusCode = 400
+            return res.end(JSON.stringify({ error: 'Enter a valid Solana address' }))
+          }
+          const mod = await server.ssrLoadModule('/functions/api/wrapped.ts')
+          const data = await mod.computeWrapped({ HELIUS_RPC_URL: env.HELIUS_RPC_URL, RESOLVED_API_KEY: env.RESOLVED_API_KEY }, wallet)
+          res.end(JSON.stringify(data))
+        } catch (e) {
+          res.statusCode = 502
+          res.end(JSON.stringify({ error: 'Could not read this wallet right now. Try again in a minute.', detail: (e as Error).message }))
+        }
+      })
+    },
+  }
+}
 
 export default defineConfig(({ mode }) => {
   // HELIUS_RPC_URL has no VITE_ prefix, so it is only read here and never bundled into the client.
@@ -9,7 +39,7 @@ export default defineConfig(({ mode }) => {
   const rpc = new URL(env.HELIUS_RPC_URL || 'https://solana-rpc.publicnode.com')
 
   return {
-    plugins: [react(), tailwindcss(), nodePolyfills({ globals: { Buffer: true, process: true } })],
+    plugins: [react(), tailwindcss(), nodePolyfills({ globals: { Buffer: true, process: true } }), wrappedDevApi(env)],
     server: {
       // Mirrors the Cloudflare Pages Function in functions/api/rpc.ts during local dev.
       proxy: {

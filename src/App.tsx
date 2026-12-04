@@ -10,6 +10,7 @@ import IdeaDetail from './pages/IdeaDetail'
 import IdeaTerms from './pages/IdeaTerms'
 import HowItWorks from './pages/HowItWorks'
 import DesignSystem from './pages/DesignSystem'
+import Wrapped from './pages/Wrapped'
 
 export default function App() {
   const { pathname } = useLocation()
@@ -32,6 +33,8 @@ export default function App() {
           <Route path="/ideas/:slug/terms" element={<IdeaTerms />} />
           <Route path="/how-it-works" element={<HowItWorks />} />
           <Route path="/design-system" element={<DesignSystem />} />
+          <Route path="/wrapped" element={<Wrapped />} />
+          <Route path="/wrapped/:wallet" element={<Wrapped />} />
           <Route path="*" element={<Home />} />
         </Routes>
       </main>

@@ -8,6 +8,7 @@ import { cx } from './ui'
 const NAV = [
   { to: '/ideas', label: 'Ideas' },
   { to: '/how-it-works', label: 'How it works' },
+  { to: '/wrapped', label: 'Wrapped' },
 ]
 
 export function Navbar() {
