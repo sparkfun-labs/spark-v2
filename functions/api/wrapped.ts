@@ -485,7 +485,8 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
   if (typeof wallet !== 'string' || !ADDRESS.test(wallet)) return json({ error: 'Enter a valid Solana address' }, 400)
 
   const edge = (caches as unknown as { default: Cache }).default
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/${YEAR}/${wallet}`)
+  // Bump the version when the result changes shape or gains data, so cached results are not served
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v2/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
