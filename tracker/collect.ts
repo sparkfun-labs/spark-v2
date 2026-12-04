@@ -1,16 +1,12 @@
 /*
- * Reads every source for every project and writes one snapshot.
- * Until Supabase exists, the snapshot goes to tracker/data/ (git-ignored).
+ * Runs one collection on this computer and saves it to tracker/data/ (git-ignored), to look at the data
+ * without touching the database. The hourly collection itself runs in the Worker (worker.ts).
  *
  *   node --env-file=tracker/.env.local tracker/collect.ts
  */
 
 import { mkdir, writeFile } from 'node:fs/promises'
-import { PROJECTS } from './projects.ts'
-import { readResolved } from './sources/resolved.ts'
-import { readAccount } from './sources/x.ts'
-
-const DAY = 86_400_000
+import { collect } from './run.ts'
 
 function need(name: string) {
   const v = process.env[name]
@@ -18,27 +14,13 @@ function need(name: string) {
   return v
 }
 
-const resolvedKey = need('RESOLVED_API_KEY')
-const xKey = need('TWITTERAPI_KEY')
 const now = Date.now()
-const since = now - 7 * DAY
+const projects = await collect({ resolved: need('RESOLVED_API_KEY'), x: need('TWITTERAPI_KEY') }, now)
 
-const projects = await Promise.all(
-  PROJECTS.map(async (p) => {
-    const [finance, ...accounts] = await Promise.all([
-      readResolved(resolvedKey, p.slug, now),
-      readAccount(xKey, p.x, since),
-      ...p.team.map((a) => readAccount(xKey, a, since)),
-    ])
-    return { ...p, finance, posts: accounts.flat().sort((a, b) => b.at.localeCompare(a.at)) }
-  }),
-)
-
-const day = new Date(now).toISOString().slice(0, 10)
 const dir = new URL('./data/', import.meta.url)
 await mkdir(dir, { recursive: true })
-const file = new URL(`snapshot-${day}.json`, dir)
-await writeFile(file, JSON.stringify({ takenAt: new Date(now).toISOString(), since: new Date(since).toISOString(), projects }, null, 2))
+const file = new URL(`snapshot-${new Date(now).toISOString().slice(0, 10)}.json`, dir)
+await writeFile(file, JSON.stringify({ takenAt: new Date(now).toISOString(), projects }, null, 2))
 
 for (const p of projects) {
   const f = p.finance

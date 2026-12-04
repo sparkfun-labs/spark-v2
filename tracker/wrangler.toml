@@ -1,0 +1,20 @@
+# The hourly collection of the tracker (V3). Deploy from the repo root:
+#   npx wrangler deploy -c tracker/wrangler.toml
+name = "spark-tracker"
+main = "worker.ts"
+compatibility_date = "2026-01-11"
+account_id = "2b7d0e931a9c1557e6ca9927c9078579"
+workers_dev = false
+
+[triggers]
+crons = ["0 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "spark-tracker"
+database_id = "b8f10c4b-1914-49bb-8acb-9be269e72084"
+
+[observability]
+enabled = true
+
+# Secrets, set with `npx wrangler secret put <NAME> -c tracker/wrangler.toml`: RESOLVED_API_KEY, TWITTERAPI_KEY
