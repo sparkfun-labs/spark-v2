@@ -6,7 +6,7 @@ import { CountUp } from '../components/CountUp'
 import { useConnectWallet, isPhone } from '../components/ConnectWallet'
 import { IDEAS } from '../data/ideas'
 import { formatNumber, formatUsd, shortAddress } from '../lib/links'
-import { WRAPPED_YEAR, calendarStats, fetchWrapped, formatDay, isSolanaAddress, multiple, persona, type Wrapped as WrappedData } from '../lib/wrapped'
+import { WRAPPED_YEAR, calendarStats, fetchWrapped, formatDay, isSolanaAddress, multiple, persona, type Wrapped as WrappedData, type WrappedMove, type WrappedTrade } from '../lib/wrapped'
 import { canvasBlob, cardStat, drawWrappedCard, type CardStat } from '../lib/wrappedCard'
 
 /*
@@ -288,6 +288,8 @@ function buildSlides(w: WrappedData): Slide[] {
     ),
   })
 
+  if (s.firstTx) slides.push({ key: 'first', content: <FirstTransaction tx={s.firstTx} /> })
+
   if (s.transactions === 0) {
     slides.push({
       key: 'quiet',
@@ -310,10 +312,22 @@ function buildSlides(w: WrappedData): Slide[] {
           </Big>
           <p className="mt-1 text-lg font-medium">transactions, on {formatNumber(cal.activeDays)} different days.</p>
           <Heatmap days={s.days} className="mt-6" />
-          <div className="mt-6 flex flex-col gap-2 text-sm">
+          {cal.streak > 1 && (
+            <div className="mt-6 rounded-2xl border border-brand/30 bg-brand/10 px-4 py-4">
+              <p className="text-[11px] font-medium text-brand-dark uppercase">Longest streak</p>
+              <p className="mt-1.5 text-4xl leading-none font-bold">
+                <span className="text-brand-gradient">{formatNumber(cal.streak)} days</span> in a row
+              </p>
+              {cal.streakFrom && cal.streakTo && (
+                <p className="mt-2 text-sm text-muted">
+                  {formatDay(cal.streakFrom)} to {formatDay(cal.streakTo)}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="mt-5 flex flex-col gap-2 text-sm">
             {cal.busiest && <Fact label="Busiest day" value={`${formatDay(cal.busiest.day)} · ${formatNumber(cal.busiest.count)} tx`} />}
-            {cal.streak > 1 && <Fact label="Longest streak" value={`${cal.streak} days in a row`} />}
-            {cal.topMonth && <Fact label="Your month" value={cal.topMonth} />}
+            {cal.topMonth && <Fact label="Most active month" value={`${cal.topMonth.name} · ${formatNumber(cal.topMonth.count)} tx`} />}
           </div>
         </div>
       ),
@@ -330,9 +344,12 @@ function buildSlides(w: WrappedData): Slide[] {
           <div className="mt-5 flex flex-col gap-3">
             {s.apps.map((a, i) => (
               <div key={a.name}>
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className={cx('font-bold', i === 0 ? 'text-3xl' : 'text-lg')}>{a.name}</span>
-                  <span className="font-mono text-sm text-muted">{formatNumber(a.count)} tx</span>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <AppLogo name={a.name} size={i === 0 ? 36 : 26} />
+                    <span className={cx('truncate font-bold', i === 0 ? 'text-3xl' : 'text-lg')}>{a.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-sm text-muted">{formatNumber(a.count)} tx</span>
                 </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-hover">
                   <div className="bar-grow h-full rounded-full bg-brand-gradient" style={{ width: `${(a.count / max) * 100}%`, animationDelay: `${i * 90}ms` }} />
@@ -342,7 +359,7 @@ function buildSlides(w: WrappedData): Slide[] {
           </div>
           {s.swaps > 0 && (
             <p className="mt-6 text-muted">
-              <span className="font-bold text-ink">{formatNumber(s.swaps)}</span> swaps{!s.complete && ' in your latest transactions'}.
+              <span className="font-bold text-ink">{formatNumber(s.swaps)}</span> swaps{!s.complete && ` in the ${formatNumber(s.analysed)} transactions we read`}.
             </p>
           )}
         </div>
@@ -360,11 +377,7 @@ function buildSlides(w: WrappedData): Slide[] {
             <>
               <Label>Your favorite token</Label>
               <div className="mt-5 flex items-center gap-4">
-                {fav.image ? (
-                  <img src={fav.image} alt="" className="h-16 w-16 shrink-0 rounded-full bg-art object-cover" />
-                ) : (
-                  <div className="h-16 w-16 shrink-0 rounded-full bg-brand-gradient" />
-                )}
+                <TokenImage key={fav.mint} images={fav.images} label={fav.symbol ?? fav.mint} className="h-16 w-16 text-2xl" />
                 <div className="min-w-0">
                   <p className="truncate text-4xl font-bold">{fav.symbol ? `$${fav.symbol}` : shortAddress(fav.mint)}</p>
                   {fav.name && <p className="truncate text-sm text-muted">{fav.name}</p>}
@@ -375,7 +388,7 @@ function buildSlides(w: WrappedData): Slide[] {
                 <div className="mt-5 flex flex-wrap gap-2">
                   {s.tokens.slice(1).map((t) => (
                     <span key={t.mint} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-sm">
-                      {t.image && <img src={t.image} alt="" className="h-4 w-4 rounded-full object-cover" />}
+                      <TokenImage images={t.images} label={t.symbol ?? t.mint} className="h-4 w-4 text-[9px]" />
                       {t.symbol ? `$${t.symbol}` : shortAddress(t.mint)}
                     </span>
                   ))}
@@ -393,6 +406,61 @@ function buildSlides(w: WrappedData): Slide[] {
     })
   }
 
+  if (s.trades && (s.trades.best || s.trades.worst)) {
+    const t = s.trades
+    slides.push({
+      key: 'trades',
+      content: (
+        <div>
+          {t.best && (
+            <>
+              <Label>Your best trade</Label>
+              <Trade trade={t.best} />
+            </>
+          )}
+          {t.worst && (
+            <div className={t.best ? 'mt-8' : ''}>
+              <Label>Your worst trade</Label>
+              <Trade trade={t.worst} />
+            </div>
+          )}
+          <p className="mt-8 text-xs text-muted">
+            Estimated from the SOL and dollars you put in and got back{!s.complete && ' in the transactions we read'}. SOL and positions you still hold are valued at
+            today’s price.
+          </p>
+        </div>
+      ),
+    })
+  }
+
+  if (s.transactions > 0 && s.checks.length) {
+    const ticked = (c: (typeof s.checks)[number]) => c.count > 0 || c.held
+    const done = s.checks.filter(ticked).length
+    const detail = (c: (typeof s.checks)[number]) =>
+      c.count > 0 ? `✓ ${formatNumber(c.count)} ${c.id === 'pump' ? (c.count === 1 ? 'coin' : 'coins') : 'tx'}` : c.held ? '✓ Holding' : 'Not this year'
+    slides.push({
+      key: 'checklist',
+      content: (
+        <div>
+          <Label>Your Solana checklist</Label>
+          <p className="mt-2 text-5xl leading-none font-bold tabular-nums">
+            <span className="text-brand-gradient">{done}</span>
+            <span className="text-muted"> / {s.checks.length}</span>
+          </p>
+          <p className="mt-2 text-muted">{done === 0 ? 'Plenty left to try next year.' : done === s.checks.length ? 'You did it all.' : 'Ticked this year.'}</p>
+          <div className="mt-4 grid grid-cols-2 gap-1.5">
+            {s.checks.map((c) => (
+              <div key={c.id} className={cx('rounded-xl border px-2.5 py-2', ticked(c) ? 'border-brand/30 bg-brand/10' : 'border-line bg-surface')}>
+                <p className={cx('text-xs leading-tight font-bold', !ticked(c) && 'text-muted')}>{c.label}</p>
+                <p className={cx('mt-0.5 text-[11px]', ticked(c) ? 'text-brand-dark' : 'text-muted')}>{detail(c)}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      ),
+    })
+  }
+
   if (s.feesSol > 0) {
     slides.push({
       key: 'fees',
@@ -404,7 +472,7 @@ function buildSlides(w: WrappedData): Slide[] {
           <p className="mt-6 text-muted">
             {s.complete
               ? `For ${formatNumber(s.analysed)} transactions. Try that on another chain.`
-              : `Counted over your latest ${formatNumber(s.analysed)} transactions.`}
+              : `Counted over ${formatNumber(s.analysed)} of your transactions.`}
           </p>
         </div>
       ),
@@ -551,6 +619,143 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
 
 function Label({ children }: { children: ReactNode }) {
   return <p className="text-xs font-medium tracking-wide text-muted uppercase">{children}</p>
+}
+
+/** App logos come from the app's own site icon */
+const APP_SITES: Record<string, string> = {
+  Jupiter: 'jup.ag',
+  'Jupiter Perps': 'jup.ag',
+  Raydium: 'raydium.io',
+  LaunchLab: 'raydium.io',
+  Orca: 'orca.so',
+  Meteora: 'meteora.ag',
+  'Pump.fun': 'pump.fun',
+  PumpSwap: 'pump.fun',
+  Phoenix: 'phoenix.trade',
+  Tensor: 'tensor.trade',
+  'Magic Eden': 'magiceden.io',
+  Drift: 'drift.trade',
+  Kamino: 'kamino.com',
+  Omnipair: 'omnipair.fi',
+  Sanctum: 'sanctum.so',
+  ORE: 'ore.supply',
+  Hylo: 'hylo.so',
+  marginfi: 'marginfi.com',
+  'Liquid staking': 'jito.network',
+  'Native staking': 'solana.com',
+  Squads: 'squads.xyz',
+  MetaDAO: 'metadao.fi',
+  Wormhole: 'wormhole.com',
+  deBridge: 'debridge.com',
+}
+
+function AppLogo({ name, size }: { name: string; size: number }) {
+  const site = APP_SITES[name]
+  const [failed, setFailed] = useState(false)
+  const box = { width: size, height: size }
+  if (!site || failed)
+    return (
+      <span className="grid shrink-0 place-items-center rounded-lg bg-surface-hover text-xs font-bold" style={box}>
+        {name.slice(0, 1)}
+      </span>
+    )
+  return (
+    <img
+      src={`https://www.google.com/s2/favicons?domain=${site}&sz=128`}
+      alt=""
+      onError={() => setFailed(true)}
+      className="shrink-0 rounded-lg bg-white object-contain p-0.5"
+      style={box}
+    />
+  )
+}
+
+/** A token's image, trying each known source in turn, then its initial */
+function TokenImage({ images, label, className }: { images: string[]; label: string; className?: string }) {
+  const [tried, setTried] = useState(0)
+  const src = images[tried]
+  if (!src)
+    return (
+      <span className={cx('grid shrink-0 place-items-center rounded-full bg-brand-gradient leading-none font-bold text-white', className)} aria-hidden="true">
+        {label.replace(/^\$/, '').slice(0, 1).toUpperCase()}
+      </span>
+    )
+  return <img src={src} alt="" onError={() => setTried((n) => n + 1)} className={cx('shrink-0 rounded-full bg-art object-cover', className)} />
+}
+
+const amount = (n: number) => {
+  const a = Math.abs(n)
+  if (a >= 100_000) return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(a)
+  if (a >= 1) return a.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  return a.toLocaleString('en-US', { maximumSignificantDigits: 3 })
+}
+const tokenName = (m: { mint: string; symbol?: string }) => (m.symbol === 'SOL' ? 'SOL' : m.symbol ? `$${m.symbol}` : shortAddress(m.mint))
+const moveText = (m: WrappedMove) => `${amount(m.amount)} ${tokenName(m)}`
+const list = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`)
+
+function describeFirst(tx: NonNullable<WrappedData['solana']['firstTx']>) {
+  const sent = tx.moves.filter((m) => m.amount < 0)
+  const got = tx.moves.filter((m) => m.amount > 0)
+  const app = tx.apps[0]
+  if (sent.length && got.length) return `You swapped ${list(sent.map(moveText))} for ${list(got.map(moveText))}${app ? ` on ${app}` : ''}.`
+  if (got.length) return `You received ${list(got.map(moveText))}${app ? ` through ${app}` : ''}.`
+  if (sent.length) return `You sent ${list(sent.map(moveText))}${app ? ` through ${app}` : ''}.`
+  return app ? `You opened ${app}.` : 'A transaction that moved no tokens.'
+}
+
+function FirstTransaction({ tx }: { tx: NonNullable<WrappedData['solana']['firstTx']> }) {
+  const when = new Date(tx.blockTime * 1000)
+  const tokens = tx.moves.filter((m) => m.mint !== 'So11111111111111111111111111111111111111112')
+  return (
+    <div>
+      <Label>Your first move of {WRAPPED_YEAR}</Label>
+      <p className="mt-3 text-5xl leading-none font-bold">{when.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })}</p>
+      <p className="mt-2 font-mono text-sm text-muted">{when.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })} UTC</p>
+      <p className="mt-6 text-2xl leading-snug font-medium text-pretty">{describeFirst(tx)}</p>
+      {tokens.length > 0 && (
+        <div className="mt-5 flex flex-wrap gap-2">
+          {tokens.slice(0, 4).map((m) => (
+            <span key={m.mint} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-sm">
+              <TokenImage images={m.images} label={m.symbol ?? m.mint} className="h-4 w-4 text-[9px]" />
+              {tokenName(m)}
+            </span>
+          ))}
+        </div>
+      )}
+      <a
+        href={`https://solscan.io/tx/${tx.signature}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="relative z-20 mt-6 inline-block text-sm text-muted underline underline-offset-4 hover:text-ink"
+      >
+        See it on Solscan
+      </a>
+    </div>
+  )
+}
+
+function Trade({ trade: t }: { trade: WrappedTrade }) {
+  const up = t.pnl >= 0
+  return (
+    <div className="mt-3">
+      <div className="flex items-center gap-3">
+        <TokenImage key={t.mint} images={t.images} label={t.symbol ?? t.mint} className="h-12 w-12 text-xl" />
+        <div className="min-w-0">
+          <p className="truncate text-3xl leading-tight font-bold">{tokenName(t)}</p>
+          {t.name && <p className="truncate text-sm text-muted">{t.name}</p>}
+        </div>
+      </div>
+      <p className={cx('mt-3 text-4xl leading-none font-bold tabular-nums', up ? 'text-success' : 'text-error')}>
+        {up ? '+' : '−'}
+        {formatUsd(Math.abs(t.pnl))}
+        <span className="ml-2 text-lg font-medium">{formatNumber(multiple(t.value, t.cost), 1)}x</span>
+      </p>
+      <p className="mt-2 text-sm text-muted">
+        Put in {formatUsd(t.cost)}, {t.open ? 'worth' : 'got back'} {formatUsd(t.value)}
+        {t.open && ' with what you still hold'}.
+      </p>
+    </div>
+  )
 }
 
 function Big({ children }: { children: ReactNode }) {

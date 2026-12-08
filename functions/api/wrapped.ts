@@ -3,9 +3,11 @@
  * POST /api/wrapped  { "wallet": "<base58 address>" }
  *
  * Sources:
- * - Helius getTransactionsForAddress: every transaction of the year as signatures (activity calendar), then the
- *   most recent ones in full (fees, apps used, tokens moved). Both are capped so one wallet costs a bounded number
- *   of Helius calls; the answer says when the cap was reached.
+ * - Helius getTransactionsForAddress: every transaction of the year as signatures (activity calendar), then
+ *   transactions in full from both ends of the year (fees, apps, tokens, first move, trades, protocols touched).
+ *   Both reads are capped so one wallet costs a bounded number of Helius calls; the answer says when a cap was reached.
+ * - Helius getTokenAccountsByOwner and Jupiter's price API: what the wallet holds today and its value, to finish the
+ *   math on positions still open (best and worst trade).
  * - 01Resolved wallet analytics (secret RESOLVED_API_KEY, optional): ICOs joined, decision-market trading and
  *   ownership coins held. Without the key, or for a wallet with none of it, `ownership` is null.
  *
@@ -24,9 +26,25 @@ const TO = Date.UTC(YEAR + 1, 0, 1) / 1000 - 1
 
 /** Signature pages of 1,000: the calendar covers up to 10,000 transactions */
 const MAX_SIGNATURE_PAGES = 10
-/** Full transaction pages of 100: apps, tokens and fees come from the 1,500 most recent transactions */
+/** Full transaction pages of 100, read from each end of the year at once: up to 3,000 transactions */
 const MAX_FULL_PAGES = 15
 const CACHE_SECONDS = 6 * 3600
+
+const SOL_MINT = 'So11111111111111111111111111111111111111112'
+const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+const USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+const PUMP_FUN = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P'
+const PUMP_SWAP = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA'
+
+/** The currencies swaps are paid in. Stablecoins and wrapped SOL are not a "favorite token" either. */
+const QUOTE_MINTS = new Set([USDC, USDT, SOL_MINT])
+
+/** Accounts that give away a protocol with no program of its own */
+const STONKFUN_CONFIG = '6BwHHDg3u1854jC8PDLXvR4spTcLNaoBxLJNGC4nTESt' // StonkFun's Raydium LaunchLab platform config
+const CC_GACHA = 'GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3' // Collector Crypt's pack sales wallet
+const MARKERS = new Set([STONKFUN_CONFIG, CC_GACHA])
 
 /** Programs worth naming. Infrastructure (compute budget, token, system, memo) is not an app. */
 const APPS: Record<string, string> = {
@@ -44,8 +62,10 @@ const APPS: Record<string, string> = {
   Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB: 'Meteora',
   cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG: 'Meteora',
   dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN: 'Meteora',
-  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'Pump.fun',
-  pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: 'PumpSwap',
+  omnixgS8fnqHfCcTGKWj6JtKjzpJZ1Y5y9pyFkQDkYE: 'Omnipair',
+  [PUMP_FUN]: 'Pump.fun',
+  [PUMP_SWAP]: 'PumpSwap',
+  PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY: 'Phoenix',
   TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN: 'Tensor',
   TCMPhJdwDryooaGtiocG1u3xcYbRpiJzb283XfCZsDp: 'Tensor',
   M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K: 'Magic Eden',
@@ -53,9 +73,21 @@ const APPS: Record<string, string> = {
   dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH: 'Drift',
   KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD: 'Kamino',
   '6LtLpnUFNByNXLyCoK9wA2MykKAmQNZKBdY8s47dehDc': 'Kamino',
+  KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd: 'Kamino',
   MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA: 'marginfi',
   SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy: 'Liquid staking',
+  '5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx': 'Sanctum',
+  SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY: 'Sanctum',
+  SPMBzsVUuoHA4Jm6KunbsotaahvVikZs1JyTW6iJvbn: 'Sanctum',
+  stkitrT1Uoy18Dk1fTrgPw8W6MVzoCfYoAFT4MLsmhq: 'Sanctum',
+  unpXTU2Ndrc7WWNyEhQWe4udTzSibLPi25SXv2xbCHQ: 'Sanctum',
   Stake11111111111111111111111111111111111111: 'Native staking',
+  oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv: 'ORE',
+  oreV2ZymfyeXgNgBdqMkumTqqAprVqgBWQfoYkrtKWQ: 'ORE',
+  mineRHF5r6S7HyD9SppBfVMXMavDkJsxwGesEvxZr2A: 'ORE',
+  HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn: 'Hylo',
+  HysTabVUfmQBFcmzu1ctRd1Y1fxd66RBpboy1bmtDSQQ: 'Hylo',
+  hyRouTRDAgn65xyyJ3L5c4k5SFmSdr3NxDV8Euzjy3f: 'Hylo',
   SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf: 'Squads',
   moontUzsdepotRGe5xsfip7vLPTJnVuafqdUWexVnPM: 'MetaDAO',
   FUTARELBfJfQ8RDGhg1wdhddq1odMAJUePHFuBYfUxKq: 'MetaDAO',
@@ -64,32 +96,32 @@ const APPS: Record<string, string> = {
 }
 
 /** Swap venues: a transaction through one of them counts as a swap */
-const SWAP_APPS = new Set(['Jupiter', 'Raydium', 'LaunchLab', 'Orca', 'Meteora', 'Pump.fun', 'PumpSwap'])
+const SWAP_APPS = new Set(['Jupiter', 'Raydium', 'LaunchLab', 'Orca', 'Meteora', 'Pump.fun', 'PumpSwap', 'Phoenix'])
 
-/** Stablecoins and wrapped SOL move in most swaps: left out of the "favorite token" ranking */
-const BORING_MINTS = new Set([
-  'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
-  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
-  'So11111111111111111111111111111111111111112', // wSOL
-])
 
 type TokenBalance = {
   mint: string
   owner?: string
   uiTokenAmount: { amount: string; decimals: number }
 }
+type Instruction = { programIdIndex: number; data: string }
 type FullTransaction = {
   blockTime: number | null
   transaction: {
+    signatures: string[]
     message: {
+      header: { numRequiredSignatures: number }
       accountKeys: string[]
-      instructions: { programIdIndex: number }[]
+      instructions: Instruction[]
     }
   }
   meta: {
     err: unknown
     fee: number
+    preBalances?: number[]
+    postBalances?: number[]
     loadedAddresses?: { writable: string[]; readonly: string[] }
+    innerInstructions?: { instructions: Instruction[] }[] | null
     preTokenBalances?: TokenBalance[]
     postTokenBalances?: TokenBalance[]
   } | null
@@ -101,8 +133,35 @@ export type WrappedToken = {
   mint: string
   symbol?: string
   name?: string
-  image?: string
+  /** Image URLs to try in order: the first one can fail (Helius's image CDN refuses some hosts) */
+  images: string[]
   count: number
+}
+/** A balance change in the wallet's first transaction of the year. Negative: sent; positive: received. */
+export type WrappedMove = {
+  mint: string
+  symbol?: string
+  images: string[]
+  amount: number
+}
+export type WrappedTrade = {
+  mint: string
+  symbol?: string
+  name?: string
+  images: string[]
+  /** Dollars put in, and what came back plus what is still held at today's price */
+  cost: number
+  value: number
+  pnl: number
+  open: boolean
+}
+export type WrappedCheck = {
+  id: string
+  label: string
+  /** Transactions that matched; 0 when the wallet never did it in the transactions read */
+  count: number
+  /** The wallet holds the protocol's token today, whatever it did this year */
+  held: boolean
 }
 export type WrappedIco = {
   symbol: string
@@ -134,6 +193,15 @@ export type Wrapped = {
     tokensTouched: number
     pumpTokens: number
     nfts: number
+    /** The first transaction the wallet signed this year */
+    firstTx: { signature: string; blockTime: number; apps: string[]; moves: WrappedMove[] } | null
+    /**
+     * Positions opened this year, priced from what went in and out of the wallet in SOL and dollars (SOL at today's
+     * price) plus what is still held at today's price. Null when prices or balances could not be read.
+     */
+    trades: { best: WrappedTrade | null; worst: WrappedTrade | null; positions: number } | null
+    /** Protocols from the Wrapped checklist and how many transactions touched each */
+    checks: WrappedCheck[]
   }
   ownership: {
     icos: WrappedIco[]
@@ -154,18 +222,25 @@ export type Wrapped = {
 }
 
 async function rpc<T>(url: string, method: string, params: unknown): Promise<T> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  })
-  if (!res.ok) throw new Error(`${method} ${res.status}`)
-  const body = (await res.json()) as {
-    result?: T
-    error?: { message: string }
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })
+    // Rate limited or a hiccup: wait and try again, a few times
+    if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+      await new Promise((r) => setTimeout(r, 400 * 2 ** attempt))
+      continue
+    }
+    if (!res.ok) throw new Error(`${method} ${res.status}`)
+    const body = (await res.json()) as {
+      result?: T
+      error?: { message: string }
+    }
+    if (body.result === undefined) throw new Error(body.error?.message ?? `${method} failed`)
+    return body.result
   }
-  if (body.result === undefined) throw new Error(body.error?.message ?? `${method} failed`)
-  return body.result
 }
 
 const day = (t: number) => new Date(t * 1000).toISOString().slice(0, 10)
@@ -208,77 +283,216 @@ async function readFirstSeen(url: string, wallet: string) {
   return res.data[0]?.blockTime ?? null
 }
 
-/** The most recent transactions in full: fees, apps and tokens */
-async function readActivity(url: string, wallet: string) {
-  let analysed = 0
+/* ---------- Transactions ---------- */
+
+/** A token balance change of the wallet, in base units */
+type Move = { pre: bigint; post: bigint; decimals: number }
+
+/** What a transaction did to the wallet, kept small: full transactions are dropped once read */
+type Tx = {
+  signature: string
+  blockTime: number
+  failed: boolean
+  /** The wallet signed it (a trading app may pay the fee for it) */
+  signer: boolean
+  /** Fee in lamports, when the wallet paid it */
+  fee: number
+  /** Programs called directly, and every program the transaction ran, inner calls included */
+  top: Set<string>
+  all: Set<string>
+  /** The wallet's SOL change in lamports, fee left out */
+  lamports: number
+  /** Token balances of the wallet that changed */
+  tokens: Map<string, Move>
+  /** Marker accounts (see MARKERS) the transaction touched */
+  marks: Set<string>
+  /** Pool programs (see LP_PROGRAMS) the transaction added liquidity to */
+  lp: Set<string>
+}
+
+function parse(tx: FullTransaction, wallet: string): Tx | null {
+  const meta = tx.meta
+  if (!meta || !tx.blockTime) return null
+  const message = tx.transaction.message
+  // Versioned transactions load accounts from lookup tables: indexes run over static keys, then loaded ones
+  const keys = [...message.accountKeys, ...(meta.loadedAddresses?.writable ?? []), ...(meta.loadedAddresses?.readonly ?? [])]
+  // Signers come first among the static keys
+  const signerAt = message.accountKeys.indexOf(wallet)
+  const signer = signerAt >= 0 && signerAt < message.header.numRequiredSignatures
+  const payer = message.accountKeys[0] === wallet
+  const top = new Set(message.instructions.map((ix) => keys[ix.programIdIndex]))
+  const all = new Set(top)
+  for (const group of meta.innerInstructions ?? []) for (const ix of group.instructions) all.add(keys[ix.programIdIndex])
+
+  const at = keys.indexOf(wallet)
+  const lamports = at < 0 ? 0 : (meta.postBalances?.[at] ?? 0) - (meta.preBalances?.[at] ?? 0) + (payer ? meta.fee : 0)
+
+  const tokens = new Map<string, Move>()
+  const add = (b: TokenBalance, side: 'pre' | 'post') => {
+    if (b.owner !== wallet) return
+    const m = tokens.get(b.mint) ?? { pre: 0n, post: 0n, decimals: b.uiTokenAmount.decimals }
+    m[side] += BigInt(b.uiTokenAmount.amount)
+    tokens.set(b.mint, m)
+  }
+  for (const b of meta.preTokenBalances ?? []) add(b, 'pre')
+  for (const b of meta.postTokenBalances ?? []) add(b, 'post')
+  for (const [mint, m] of tokens) if (m.pre === m.post) tokens.delete(mint)
+
+  const lp = new Set<string>()
+  const scan = (ix: Instruction) => {
+    const program = keys[ix.programIdIndex]
+    if (LP_PROGRAMS.has(program) && ADD_LIQUIDITY.has(discriminator(ix.data))) lp.add(program)
+  }
+  message.instructions.forEach(scan)
+  for (const group of meta.innerInstructions ?? []) group.instructions.forEach(scan)
+
+  const marks = new Set(keys.filter((k) => MARKERS.has(k)))
+  for (const b of [...(meta.preTokenBalances ?? []), ...(meta.postTokenBalances ?? [])]) if (b.owner && MARKERS.has(b.owner)) marks.add(b.owner)
+
+  return {
+    signature: tx.transaction.signatures[0],
+    blockTime: tx.blockTime,
+    failed: !!meta.err,
+    signer,
+    fee: payer ? meta.fee : 0,
+    top,
+    all,
+    lamports,
+    tokens,
+    marks,
+    lp,
+  }
+}
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+/** The first 8 bytes of base58 instruction data, in hex: the instruction's Anchor discriminator */
+function discriminator(data: string) {
+  const bytes: number[] = [] // little-endian while decoding
+  for (const ch of data) {
+    let carry = B58.indexOf(ch)
+    if (carry < 0) return ''
+    for (let i = 0; i < bytes.length; i++) {
+      carry += bytes[i] * 58
+      bytes[i] = carry & 0xff
+      carry >>= 8
+    }
+    while (carry) {
+      bytes.push(carry & 0xff)
+      carry >>= 8
+    }
+  }
+  // Each leading '1' is a leading zero byte
+  for (const ch of data) {
+    if (ch !== '1') break
+    bytes.push(0)
+  }
+  return bytes
+    .reverse()
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/**
+ * Full transactions of the year, read from both ends at once (oldest first and newest first) until the two reads
+ * meet or both reach the cap. For a busy wallet the middle of the year is then left out, but the first
+ * transaction of the year and the most recent ones are always there.
+ */
+async function readTransactions(url: string, wallet: string) {
+  const seen = new Map<string, Tx>()
+  let oldestRead = Infinity // lowest block time reached by the newest-first read
+  let newestRead = -Infinity // highest block time reached by the oldest-first read
+  let complete = false
+
+  const read = async (sortOrder: 'asc' | 'desc') => {
+    let paginationToken: string | undefined
+    for (let page = 0; page < MAX_FULL_PAGES; page++) {
+      if (complete || newestRead > oldestRead) {
+        complete = true
+        return
+      }
+      const res = await rpc<Page<FullTransaction>>(url, 'getTransactionsForAddress', [
+        wallet,
+        {
+          transactionDetails: 'full',
+          encoding: 'json',
+          maxSupportedTransactionVersion: 1,
+          sortOrder,
+          limit: 100,
+          paginationToken,
+          filters: { blockTime: { gte: FROM, lte: TO } },
+        },
+      ])
+      for (const raw of res.data) {
+        const tx = parse(raw, wallet)
+        if (!tx) continue
+        seen.set(tx.signature, tx)
+        if (sortOrder === 'asc') newestRead = Math.max(newestRead, tx.blockTime)
+        else oldestRead = Math.min(oldestRead, tx.blockTime)
+      }
+      paginationToken = res.paginationToken ?? undefined
+      if (!paginationToken || res.data.length < 100) {
+        complete = true
+        return
+      }
+    }
+  }
+  await Promise.all([read('desc'), read('asc')])
+  return {
+    txs: [...seen.values()].sort((a, b) => a.blockTime - b.blockTime),
+    complete: complete || newestRead > oldestRead,
+  }
+}
+
+const units = (n: bigint, decimals: number) => Number(n) / 10 ** decimals
+const delta = (m: Move) => m.post - m.pre
+
+function appsIn(programs: Iterable<string>) {
+  const out = new Set<string>()
+  for (const p of programs) {
+    const app = APPS[p]
+    if (app) out.add(app)
+  }
+  return out
+}
+
+/** Apps called directly; a transaction sent through a router or a bot shows the apps it reached instead */
+function appsUsed(tx: Tx) {
+  const direct = appsIn(tx.top)
+  return direct.size ? direct : appsIn(tx.all)
+}
+
+/** Fees, apps, swaps and tokens over the transactions read */
+function summarise(txs: Tx[]) {
   let feesLamports = 0
   let swaps = 0
   const apps = new Map<string, number>()
   const tokens = new Map<string, number>()
   const nfts = new Set<string>()
-  let paginationToken: string | undefined
-  let complete = false
+  const pump = new Set<string>()
 
-  for (let page = 0; page < MAX_FULL_PAGES; page++) {
-    const res = await rpc<Page<FullTransaction>>(url, 'getTransactionsForAddress', [
-      wallet,
-      {
-        transactionDetails: 'full',
-        encoding: 'json',
-        maxSupportedTransactionVersion: 1,
-        sortOrder: 'desc',
-        limit: 100,
-        paginationToken,
-        filters: { blockTime: { gte: FROM, lte: TO } },
-      },
-    ])
-    for (const tx of res.data) {
-      if (!tx.meta || !tx.blockTime) continue
-      analysed++
-      const keys = tx.transaction.message.accountKeys
-      if (keys[0] === wallet) feesLamports += tx.meta.fee
-      if (tx.meta.err) continue
+  for (const tx of txs) {
+    feesLamports += tx.fee
+    if (tx.failed) continue
+    const used = appsUsed(tx)
+    for (const app of used) apps.set(app, (apps.get(app) ?? 0) + 1)
+    if ([...used].some((a) => SWAP_APPS.has(a))) swaps++
 
-      const used = new Set<string>()
-      for (const ix of tx.transaction.message.instructions) {
-        const app = APPS[keys[ix.programIdIndex]]
-        if (app) used.add(app)
+    const viaPump = tx.all.has(PUMP_FUN) || tx.all.has(PUMP_SWAP)
+    for (const [mint, m] of tx.tokens) {
+      tokens.set(mint, (tokens.get(mint) ?? 0) + 1)
+      if (m.decimals === 0) {
+        if (delta(m) > 0n) nfts.add(mint)
+        continue
       }
-      for (const app of used) apps.set(app, (apps.get(app) ?? 0) + 1)
-      if ([...used].some((a) => SWAP_APPS.has(a))) swaps++
-
-      // Tokens whose balance in this wallet changed
-      const before = new Map<string, bigint>()
-      const decimals = new Map<string, number>()
-      for (const b of tx.meta.preTokenBalances ?? []) {
-        if (b.owner !== wallet) continue
-        before.set(b.mint, (before.get(b.mint) ?? 0n) + BigInt(b.uiTokenAmount.amount))
-        decimals.set(b.mint, b.uiTokenAmount.decimals)
-      }
-      const after = new Map<string, bigint>()
-      for (const b of tx.meta.postTokenBalances ?? []) {
-        if (b.owner !== wallet) continue
-        after.set(b.mint, (after.get(b.mint) ?? 0n) + BigInt(b.uiTokenAmount.amount))
-        decimals.set(b.mint, b.uiTokenAmount.decimals)
-      }
-      for (const mint of new Set([...before.keys(), ...after.keys()])) {
-        const delta = (after.get(mint) ?? 0n) - (before.get(mint) ?? 0n)
-        if (delta === 0n) continue
-        tokens.set(mint, (tokens.get(mint) ?? 0) + 1)
-        if (delta > 0n && decimals.get(mint) === 0) nfts.add(mint)
-      }
-    }
-    paginationToken = res.paginationToken ?? undefined
-    if (!paginationToken || res.data.length < 100) {
-      complete = true
-      break
+      // Pump.fun coins: the launchpad's vanity suffix, or any coin moved through Pump.fun or PumpSwap
+      if (!QUOTE_MINTS.has(mint) && (mint.endsWith('pump') || viaPump)) pump.add(mint)
     }
   }
 
   const fungible = [...tokens].filter(([mint]) => !nfts.has(mint))
   return {
-    analysed,
-    complete,
     feesSol: feesLamports / 1e9,
     swaps,
     apps: [...apps]
@@ -286,13 +500,208 @@ async function readActivity(url: string, wallet: string) {
       .sort((a, b) => b.count - a.count)
       .slice(0, 5),
     topMints: fungible
-      .filter(([mint]) => !BORING_MINTS.has(mint))
+      .filter(([mint]) => !QUOTE_MINTS.has(mint))
       .sort((a, b) => b[1] - a[1])
       .slice(0, 12),
     tokensTouched: fungible.length,
-    pumpTokens: fungible.filter(([mint]) => mint.endsWith('pump')).length,
+    pumpTokens: pump.size,
     nfts: nfts.size,
   }
+}
+
+/** The wallet's SOL change in a transaction, native and wrapped together, fee left out */
+const solChange = (tx: Tx) => tx.lamports / 1e9 + (tx.tokens.has(SOL_MINT) ? units(delta(tx.tokens.get(SOL_MINT)!), 9) : 0)
+
+function firstTransaction(txs: Tx[]) {
+  const tx = txs.find((t) => t.signer && !t.failed)
+  if (!tx) return null
+  const moves: { mint: string; amount: number }[] = []
+  for (const [mint, m] of tx.tokens) if (mint !== SOL_MINT) moves.push({ mint, amount: units(delta(m), m.decimals) })
+  // Opening a token account costs ~0.002 SOL of rent: not worth a mention next to a real move
+  const sol = solChange(tx)
+  if (Math.abs(sol) >= (moves.length ? 0.005 : 0.000001)) moves.push({ mint: SOL_MINT, amount: sol })
+  return { signature: tx.signature, blockTime: tx.blockTime, apps: [...appsUsed(tx)], moves }
+}
+
+type Position = { cost: number; proceeds: number; opened: boolean; buys: number }
+
+/**
+ * Buys and sells of each token, in dollars. A trade is a transaction the wallet signed where exactly one token
+ * moved one way and SOL or dollars moved the other way. SOL is valued at today's price.
+ */
+function positions(txs: Tx[], solPrice: number) {
+  const book = new Map<string, Position>()
+  for (const tx of txs) {
+    if (tx.failed) continue
+    for (const [mint, m] of tx.tokens) {
+      if (QUOTE_MINTS.has(mint) || m.decimals === 0 || book.has(mint)) continue
+      // Only positions opened in the transactions read can be scored: an older balance has an unknown cost
+      book.set(mint, { cost: 0, proceeds: 0, opened: m.pre === 0n, buys: 0 })
+    }
+    if (!tx.signer) continue
+    const traded = [...tx.tokens].filter(([mint, m]) => !QUOTE_MINTS.has(mint) && m.decimals > 0)
+    if (traded.length !== 1) continue
+    const [mint, m] = traded[0]
+    const stable = (mint: string) => (tx.tokens.has(mint) ? units(delta(tx.tokens.get(mint)!), tx.tokens.get(mint)!.decimals) : 0)
+    const dollars = solChange(tx) * solPrice + stable(USDC) + stable(USDT)
+    if (Math.abs(dollars) < 0.05) continue
+    const p = book.get(mint)!
+    if (delta(m) > 0n && dollars < 0) {
+      p.cost -= dollars
+      p.buys++
+    } else if (delta(m) < 0n && dollars > 0) p.proceeds += dollars
+  }
+  return book
+}
+
+/** Token balances the wallet holds today, by mint */
+async function readBalances(url: string, wallet: string) {
+  const held = new Map<string, number>()
+  type Accounts = { value: { account: { data: { parsed: { info: { mint: string; tokenAmount: { uiAmount: number | null } } } } } }[] }
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022]) {
+    const res = await rpc<Accounts>(url, 'getTokenAccountsByOwner', [wallet, { programId }, { encoding: 'jsonParsed' }])
+    for (const a of res.value) {
+      const info = a.account.data.parsed.info
+      held.set(info.mint, (held.get(info.mint) ?? 0) + (info.tokenAmount.uiAmount ?? 0))
+    }
+  }
+  return held
+}
+
+/** Dollar prices from Jupiter, by mint. Tokens Jupiter can't price are left out. */
+async function readPrices(mints: string[]) {
+  const prices = new Map<string, number>()
+  for (let i = 0; i < mints.length; i += 50) {
+    const ids = mints.slice(i, i + 50).join(',')
+    const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids}`)
+    if (!res.ok) continue
+    const body = (await res.json()) as Record<string, { usdPrice?: number } | null>
+    for (const [mint, p] of Object.entries(body)) if (p?.usdPrice != null) prices.set(mint, p.usdPrice)
+  }
+  return prices
+}
+
+/** Smallest position worth calling a trade, in dollars */
+const MIN_TRADE = 10
+
+async function bestAndWorst(txs: Tx[], held: Map<string, number>, solPrice: number) {
+  const book = [...positions(txs, solPrice)].filter(([, p]) => p.opened && p.buys > 0 && p.cost >= MIN_TRADE)
+  const stillHeld = book.filter(([mint]) => (held.get(mint) ?? 0) > 0).map(([mint]) => mint)
+  const prices = await readPrices(stillHeld.slice(0, 150))
+  const scored = book.flatMap(([mint, p]) => {
+    const amount = held.get(mint) ?? 0
+    const price = prices.get(mint)
+    // A balance Jupiter can't price can't be valued: the position is left out rather than guessed
+    if (amount > 0 && price == null) return []
+    const value = p.proceeds + amount * (price ?? 0)
+    return [{ mint, cost: p.cost, value, pnl: value - p.cost, open: amount * (price ?? 0) >= 1 }]
+  })
+  const best = scored.reduce<(typeof scored)[number] | null>((b, t) => (t.pnl > 0 && (!b || t.pnl > b.pnl) ? t : b), null)
+  const worst = scored.reduce<(typeof scored)[number] | null>((w, t) => (t.pnl < 0 && (!w || t.pnl < w.pnl) ? t : w), null)
+  return { best, worst, positions: scored.length }
+}
+
+type Check = { id: string; label: string; match: (tx: Tx) => boolean; mints?: string[] }
+
+const touches =
+  (...programs: string[]) =>
+  (tx: Tx) =>
+    programs.some((p) => tx.all.has(p))
+const moves =
+  (...mints: string[]) =>
+  (tx: Tx) =>
+    mints.some((m) => tx.tokens.has(m))
+const either =
+  (...tests: ((tx: Tx) => boolean)[]) =>
+  (tx: Tx) =>
+    tests.some((t) => t(tx))
+
+// Program ids and mints checked on mainnet on 2026-12-07
+const METEORA = ['LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo', 'Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB', 'cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG']
+const RAYDIUM = ['675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8', 'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK', 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C', 'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj']
+const KAMINO_LEND = ['KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD', 'KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XWQ8FLjd']
+const OMNIPAIR = 'omnixgS8fnqHfCcTGKWj6JtKjzpJZ1Y5y9pyFkQDkYE'
+/** Pools whose add-liquidity instructions make the wallet an LP */
+const LP_PROGRAMS = new Set([...METEORA, OMNIPAIR])
+/**
+ * Anchor discriminators, sha256("global:<name>")[0..8], of the add-liquidity instructions of
+ * Meteora DLMM (add_liquidity*), DAMM v1 (add_balance/add_imbalance/bootstrap_liquidity),
+ * DAMM v2 and Omnipair (add_liquidity). Swaps routed through the same pools don't match.
+ */
+const ADD_LIQUIDITY = new Set([
+  'b59d59438fb63448', // add_liquidity
+  'e4a24e1c46db7473', // add_liquidity2
+  '1c8cee63e7a21595', // add_liquidity_by_weight
+  '0703967f94283dc8', // add_liquidity_by_strategy
+  '03dd95da6f8d76d5', // add_liquidity_by_strategy2
+  '2905eeaf64e106cd', // add_liquidity_by_strategy_one_side
+  '5e9b6797465fdca5', // add_liquidity_one_side
+  'a1c26754ab47fa9a', // add_liquidity_one_side_precise
+  '2133a3c975627de7', // add_liquidity_one_side_precise2
+  'a8e3323ebdab54b0', // add_balance_liquidity
+  '4f237a54ad0f5dbf', // add_imbalance_liquidity
+  '04e4d747e1fd77ce', // bootstrap_liquidity
+])
+const PHOENIX = 'PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY'
+/** Deaton, the Triceratops skull tokenized by Jurassic Finance ($TRCH1) */
+const DINO = 'DeatoN4UYU2B658Lh4ZV1VXy1u2ros32UEwnAtCRv4nB'
+const SANCTUM = [
+  '5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx',
+  'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY',
+  'SPMBzsVUuoHA4Jm6KunbsotaahvVikZs1JyTW6iJvbn',
+  'stkitrT1Uoy18Dk1fTrgPw8W6MVzoCfYoAFT4MLsmhq',
+  'unpXTU2Ndrc7WWNyEhQWe4udTzSibLPi25SXv2xbCHQ',
+]
+/** The biggest liquid staking tokens: INF, JupSOL, JitoSOL, mSOL, bSOL, hSOL, bonkSOL, dSOL, vSOL */
+const LSTS = [
+  '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm',
+  'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v',
+  'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
+  'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
+  'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1',
+  'he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A',
+  'BonK1YhkXEGLZzwtcvRTip3gAL9nCeQD7ppZBLXhtTs',
+  'Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ',
+  'vSoLxydx6akxyMD9XEcPvGYNGq6Nn66oqVb3UkGkei7',
+]
+const ORE = ['oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv', 'oreV2ZymfyeXgNgBdqMkumTqqAprVqgBWQfoYkrtKWQ', 'mineRHF5r6S7HyD9SppBfVMXMavDkJsxwGesEvxZr2A']
+const ORE_MINTS = ['oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp', 'oreoN2tQbHXVaZsr3pf66A48miqcBXCDJozganhEJgz']
+const HYLO = ['HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn', 'HysTabVUfmQBFcmzu1ctRd1Y1fxd66RBpboy1bmtDSQQ', 'hyRouTRDAgn65xyyJ3L5c4k5SFmSdr3NxDV8Euzjy3f']
+/** hyUSD, xSOL, sHYUSD */
+const HYLO_MINTS = ['5YMkXAYccHSGnHn9nob9xEvv6Pvka9DZWH7nTbotTu9E', '4sWNB8zGWHkh6UnmwiEtzNxL4XrN7uK9tosbESbJFfVs', 'HnnGv3HrSqjRpgdFmx7vQGjntNEoex1SU4e9Lxcxuihz']
+
+/** The Wrapped checklist: things a Solana user may have done this year */
+const CHECKS: Check[] = [
+  {
+    id: 'dino',
+    label: 'Bought the first on-chain dino',
+    match: (tx) => {
+      const m = tx.tokens.get(DINO)
+      return !!m && m.post > m.pre
+    },
+    mints: [DINO],
+  },
+  { id: 'cc-pack', label: 'Opened a Collector Crypt pack', match: (tx) => tx.signer && tx.marks.has(CC_GACHA) },
+  { id: 'pump', label: 'Pump coin trader', match: () => false },
+  { id: 'meteora-lp', label: 'Meteora LP', match: (tx) => METEORA.some((p) => tx.lp.has(p)) },
+  { id: 'kamino-lend', label: 'Kamino lender', match: touches(...KAMINO_LEND) },
+  { id: 'omnipair-lp', label: 'Omnipair LP', match: (tx) => tx.lp.has(OMNIPAIR) },
+  { id: 'lst', label: 'Liquid staking tokens', match: either(touches(...SANCTUM), moves(...LSTS)), mints: LSTS },
+  { id: 'raydium', label: 'Raydium', match: touches(...RAYDIUM) },
+  { id: 'ore', label: 'ORE', match: either(touches(...ORE), moves(...ORE_MINTS)), mints: ORE_MINTS },
+  { id: 'hylo', label: 'Hylo', match: either(touches(...HYLO), moves(...HYLO_MINTS)), mints: HYLO_MINTS },
+  { id: 'stonkfun', label: 'StonkFun', match: (tx) => tx.marks.has(STONKFUN_CONFIG) },
+  { id: 'phoenix', label: 'Phoenix', match: touches(PHOENIX) },
+]
+
+/** How many transactions touched each item of the checklist, and whether the wallet holds its token */
+function checklist(txs: Tx[], pumpTokens: number, held: Map<string, number> | null): WrappedCheck[] {
+  return CHECKS.map((c) => ({
+    id: c.id,
+    label: c.label,
+    count: c.id === 'pump' ? pumpTokens : txs.filter((tx) => !tx.failed && c.match(tx)).length,
+    held: !!c.mints?.some((m) => (held?.get(m) ?? 0) > 0),
+  }))
 }
 
 type Asset = {
@@ -303,30 +712,50 @@ type Asset = {
     files?: { cdn_uri?: string; uri?: string }[]
   }
 }
+type TokenInfo = { symbol?: string; name?: string; images: string[] }
 
-/** Dollar and SOL wrappers don't make a favorite token */
-const BORING_SYMBOL = /^(w?SOL|USD.*|.*USD|EURC|PYUSD|USDG|USD1|FDUSD)$/i
+type JupiterToken = { id: string; symbol?: string; name?: string; icon?: string }
 
-async function describeTokens(url: string, top: [string, number][]): Promise<WrappedToken[]> {
-  if (!top.length) return []
-  const assets = await rpc<(Asset | null)[]>(url, 'getAssetBatch', {
-    ids: top.map(([mint]) => mint),
-  }).catch((): (Asset | null)[] => [])
-  const byId = new Map(assets.filter((a): a is Asset => !!a).map((a) => [a.id, a]))
-  return top
-    .map(([mint, count]) => {
-      const a = byId.get(mint)
-      return {
-        mint,
-        count,
-        symbol: a?.content?.metadata?.symbol?.trim() || undefined,
-        name: a?.content?.metadata?.name?.trim() || undefined,
-        image: a?.content?.files?.[0]?.cdn_uri || a?.content?.links?.image || undefined,
-      }
-    })
-    .filter((t) => !t.symbol || !BORING_SYMBOL.test(t.symbol))
-    .slice(0, 5)
+/** Jupiter's token list: its icons sit on its own CDN, steadier than IPFS gateways */
+async function jupiterTokens(mints: string[]) {
+  const out = new Map<string, JupiterToken>()
+  for (let i = 0; i < mints.length; i += 100) {
+    const res = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${mints.slice(i, i + 100).join(',')}`)
+    if (!res.ok) continue
+    for (const t of (await res.json()) as JupiterToken[]) out.set(t.id, t)
+  }
+  return out
 }
+
+/**
+ * Symbol, name and image candidates for each mint. Images are tried in order by the page: Jupiter's copy first,
+ * then Helius's image CDN, then the original link (IPFS gateways often rate limit).
+ */
+async function describe(url: string, mints: string[]): Promise<Map<string, TokenInfo>> {
+  const out = new Map<string, TokenInfo>([[SOL_MINT, { symbol: 'SOL', name: 'Solana', images: [] }]])
+  const ids = [...new Set(mints)].filter((m) => !out.has(m))
+  if (!ids.length) return out
+  const [assets, jupiter] = await Promise.all([
+    rpc<(Asset | null)[]>(url, 'getAssetBatch', { ids }).catch((): (Asset | null)[] => []),
+    jupiterTokens(ids).catch(() => new Map<string, JupiterToken>()),
+  ])
+  const byId = new Map(assets.filter((a): a is Asset => !!a).map((a) => [a.id, a]))
+  for (const mint of ids) {
+    const a = byId.get(mint)
+    const j = jupiter.get(mint)
+    const file = a?.content?.files?.[0]
+    const images = [j?.icon, file?.cdn_uri, a?.content?.links?.image, file?.uri].filter((u): u is string => !!u && /^https:\/\//.test(u))
+    out.set(mint, {
+      symbol: a?.content?.metadata?.symbol?.trim() || j?.symbol?.trim() || undefined,
+      name: a?.content?.metadata?.name?.trim() || j?.name?.trim() || undefined,
+      images: [...new Set(images)],
+    })
+  }
+  return out
+}
+
+/** Not a favorite token: SOL, stablecoins, and LP receipts (e.g. "OM.US-omLP") */
+const BORING_SYMBOL = /^(w?SOL|USD.*|.*USD|EURC|PYUSD|USDG|USD1|FDUSD|.*LP)$/i
 
 /* ---------- 01Resolved ---------- */
 
@@ -432,13 +861,28 @@ async function readOwnership(key: string, wallet: string): Promise<Wrapped['owne
 
 export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped> {
   const url = env.HELIUS_RPC_URL
-  const [calendar, firstSeen, activity, ownership] = await Promise.all([
+  const [calendar, firstSeen, read, held, solPrice, ownership] = await Promise.all([
     readCalendar(url, wallet),
     readFirstSeen(url, wallet).catch(() => null),
-    readActivity(url, wallet),
+    readTransactions(url, wallet),
+    readBalances(url, wallet).catch(() => null),
+    readPrices([SOL_MINT])
+      .then((p) => p.get(SOL_MINT) ?? null)
+      .catch(() => null),
     env.RESOLVED_API_KEY ? readOwnership(env.RESOLVED_API_KEY, wallet) : Promise.resolve(null),
   ])
-  const { topMints, ...rest } = activity
+  const { topMints, ...summary } = summarise(read.txs)
+  const first = firstTransaction(read.txs)
+  const trades = held && solPrice ? await bestAndWorst(read.txs, held, solPrice).catch(() => null) : null
+
+  const info = await describe(url, [
+    ...topMints.map(([mint]) => mint),
+    ...(first?.moves.map((m) => m.mint) ?? []),
+    ...(trades?.best ? [trades.best.mint] : []),
+    ...(trades?.worst ? [trades.worst.mint] : []),
+  ])
+  const named = <T extends { mint: string }>(t: T) => ({ ...t, ...(info.get(t.mint) ?? { images: [] }) })
+
   return {
     wallet,
     year: YEAR,
@@ -446,8 +890,22 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
     solana: {
       ...calendar,
       firstSeen,
-      ...rest,
-      tokens: await describeTokens(url, topMints),
+      analysed: read.txs.length,
+      complete: read.complete,
+      ...summary,
+      tokens: topMints
+        .map(([mint, count]) => named({ mint, count }))
+        .filter((t) => !t.symbol || !BORING_SYMBOL.test(t.symbol))
+        // LP tokens can copy their pool token's metadata: one entry per symbol, the most used
+        .filter((t, i, all) => !t.symbol || all.findIndex((o) => o.symbol === t.symbol) === i)
+        .slice(0, 5),
+      firstTx: first && { ...first, moves: first.moves.map((m) => ({ mint: m.mint, amount: m.amount, symbol: info.get(m.mint)?.symbol, images: info.get(m.mint)?.images ?? [] })) },
+      trades: trades && {
+        positions: trades.positions,
+        best: trades.best && named(trades.best),
+        worst: trades.worst && named(trades.worst),
+      },
+      checks: checklist(read.txs, summary.pumpTokens, held),
     },
     ownership,
   }
@@ -486,7 +944,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v2/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v6/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {

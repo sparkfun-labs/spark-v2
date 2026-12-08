@@ -1,6 +1,6 @@
-import type { Wrapped } from '../../functions/api/wrapped'
+import type { Wrapped, WrappedMove, WrappedTrade } from '../../functions/api/wrapped'
 
-export type { Wrapped }
+export type { Wrapped, WrappedMove, WrappedTrade }
 
 export const WRAPPED_YEAR = 2026
 
@@ -40,14 +40,25 @@ export function calendarStats(days: Record<string, number>) {
   let busiest: { day: string; count: number } | null = null
   for (const [d, n] of entries) if (!busiest || n > busiest.count) busiest = { day: d, count: n }
 
-  // Longest run of consecutive active days
+  // Longest run of consecutive active days, and when it started and ended
   let streak = 0
+  let streakFrom: string | null = null
+  let streakTo: string | null = null
   let run = 0
+  let runFrom = ''
   let prev = 0
   for (const [d] of entries) {
     const t = Date.parse(`${d}T00:00:00Z`)
-    run = t - prev === 86_400_000 ? run + 1 : 1
-    streak = Math.max(streak, run)
+    if (t - prev === 86_400_000) run++
+    else {
+      run = 1
+      runFrom = d
+    }
+    if (run > streak) {
+      streak = run
+      streakFrom = runFrom
+      streakTo = d
+    }
     prev = t
   }
 
@@ -56,8 +67,10 @@ export function calendarStats(days: Record<string, number>) {
     activeDays: entries.length,
     busiest,
     streak,
+    streakFrom,
+    streakTo,
     months,
-    topMonth: months[top] > 0 ? MONTHS[top] : null,
+    topMonth: months[top] > 0 ? { name: MONTHS[top], count: months[top] } : null,
   }
 }
 
