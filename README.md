@@ -44,12 +44,22 @@ npm run preview    # serve the built site
 
 ## Deploying
 
+[justspark.fun](https://justspark.fun) is the Cloudflare Pages project `justspark`, connected to this repository: every push to `main` builds and deploys the site, Pages Functions included. There is nothing to run by hand; follow the build in the Cloudflare dashboard or with:
+
 ```bash
-npm run build
-npx wrangler pages deploy dist --project-name spark-v2
+npx wrangler pages deployment list --project-name justspark
 ```
 
-`HELIUS_RPC_URL` is set once as a Cloudflare Pages secret (`wrangler pages secret put HELIUS_RPC_URL`), never committed.
+The secrets live on that project, set once and never committed:
+
+```bash
+npx wrangler pages secret put HELIUS_RPC_URL --project-name justspark
+npx wrangler pages secret put RESOLVED_API_KEY --project-name justspark   # optional: ownership coins in Wrapped
+npx wrangler pages secret put COINGECKO_API_KEY --project-name justspark  # optional, Demo key: trade charts in Wrapped
+npx wrangler pages secret put FAIRSCALE_API_KEY --project-name justspark  # optional: FairScore in Wrapped
+```
+
+`wrangler pages deploy dist --project-name spark-v2` only updates the separate `spark-v2.pages.dev` project, not justspark.fun.
 
 ## Security notes
 
