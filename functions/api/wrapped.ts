@@ -7,7 +7,10 @@
  *   transactions in full from both ends of the year (fees, apps, tokens, first move, trades, protocols touched).
  *   Both reads are capped so one wallet costs a bounded number of Helius calls; the answer says when a cap was reached.
  * - Helius getTokenAccountsByOwner and Jupiter's price API: what the wallet holds today and its value, to finish the
- *   math on positions still open (best and worst trade).
+ *   math on positions still open (best and worst trade). CoinGecko's daily SOL price values each trade's SOL at
+ *   the price of its day.
+ * - Jupiter's token list (tag "stocks"): tokenized stocks the wallet bought (xStocks, Sunrise/Backpack, Ondo).
+ * - A second look at the addresses the wallet sent funds to: SwissBorg sweeps its deposit addresses to its hot wallet.
  * - 01Resolved wallet analytics (secret RESOLVED_API_KEY, optional): ICOs joined, decision-market trading and
  *   ownership coins held. Without the key, or for a wallet with none of it, `ownership` is null.
  *
@@ -98,8 +101,32 @@ const APPS: Record<string, string> = {
 /** Swap venues: a transaction through one of them counts as a swap */
 const SWAP_APPS = new Set(['Jupiter', 'Raydium', 'LaunchLab', 'Orca', 'Meteora', 'Pump.fun', 'PumpSwap', 'Phoenix'])
 
+/** MetaDAO launchpads v0.6 and v0.7, and the Anchor discriminator of their `fund` instruction (committing to an ICO) */
+const LAUNCHPADS = new Set(['MooNyh4CBUYEKyXVnjGYQ8mEiJDpGvJMdvrZx1iGeHV', 'moontUzsdepotRGe5xsfip7vLPTJnVuafqdUWexVnPM'])
+const FUND = 'dabc6fdd9871ae07' // sha256("global:fund")[0..8]
+
+/**
+ * SwissBorg gives each user a deposit address, then sweeps it to its hot wallet in a transaction co-signed by its
+ * sweeper key (seen on mainnet on 2026-12-08). An address the wallet paid that is swept this way is a SwissBorg deposit.
+ */
+const SWISSBORG_HOT = 'DMe3ddj7awSR3LFC64rjmCPexsrSv33QAxFoJux4vGH3'
+const SWISSBORG_SWEEPER = 'EbsUZEFAU23Z2SgAymFtU2hADLiyNLzaPLKiJfvpKnE7'
+/** Addresses paid by the wallet that are looked at a second time, the most paid first */
+const MAX_RECIPIENTS = 12
+
+/** A transaction calling only these is a plain transfer, not an app */
+const PLAIN_PROGRAMS = new Set([
+  '11111111111111111111111111111111',
+  'ComputeBudget111111111111111111111111111111',
+  'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD95EyfpmJmd8o8pxs',
+])
 
 type TokenBalance = {
+  accountIndex: number
   mint: string
   owner?: string
   uiTokenAmount: { amount: string; decimals: number }
@@ -160,6 +187,8 @@ export type WrappedCheck = {
   label: string
   /** Transactions that matched; 0 when the wallet never did it in the transactions read */
   count: number
+  /** What `count` counts, singular, when it is not transactions (e.g. "coin", "ICO") */
+  unit?: string
   /** The wallet holds the protocol's token today, whatever it did this year */
   held: boolean
 }
@@ -196,10 +225,12 @@ export type Wrapped = {
     /** The first transaction the wallet signed this year */
     firstTx: { signature: string; blockTime: number; apps: string[]; moves: WrappedMove[] } | null
     /**
-     * Positions opened this year, priced from what went in and out of the wallet in SOL and dollars (SOL at today's
-     * price) plus what is still held at today's price. Null when prices or balances could not be read.
+     * Positions opened this year, priced from what went in and out of the wallet in SOL and dollars plus what is still
+     * held at today's price. SOL is valued at the price of the trade's day (`daily`), or at today's price when the
+     * history could not be read (`today`). Only positions whose every move was seen are scored. Null when prices or
+     * balances could not be read.
      */
-    trades: { best: WrappedTrade | null; worst: WrappedTrade | null; positions: number } | null
+    trades: { best: WrappedTrade | null; worst: WrappedTrade | null; positions: number; solPricing: 'daily' | 'today' } | null
     /** Protocols from the Wrapped checklist and how many transactions touched each */
     checks: WrappedCheck[]
   }
@@ -308,6 +339,10 @@ type Tx = {
   marks: Set<string>
   /** Pool programs (see LP_PROGRAMS) the transaction added liquidity to */
   lp: Set<string>
+  /** The wallet committed funds to a MetaDAO ICO */
+  funded: boolean
+  /** A plain transfer the wallet signed: the addresses it paid in SOL or tokens */
+  paid: Set<string>
 }
 
 function parse(tx: FullTransaction, wallet: string): Tx | null {
@@ -339,15 +374,31 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
   for (const [mint, m] of tokens) if (m.pre === m.post) tokens.delete(mint)
 
   const lp = new Set<string>()
+  let funded = false
   const scan = (ix: Instruction) => {
     const program = keys[ix.programIdIndex]
     if (LP_PROGRAMS.has(program) && ADD_LIQUIDITY.has(discriminator(ix.data))) lp.add(program)
+    if (LAUNCHPADS.has(program) && discriminator(ix.data) === FUND) funded = true
   }
   message.instructions.forEach(scan)
   for (const group of meta.innerInstructions ?? []) group.instructions.forEach(scan)
 
   const marks = new Set(keys.filter((k) => MARKERS.has(k)))
   for (const b of [...(meta.preTokenBalances ?? []), ...(meta.postTokenBalances ?? [])]) if (b.owner && MARKERS.has(b.owner)) marks.add(b.owner)
+
+  // Who a plain transfer paid: accounts whose SOL went up, and owners whose token balance went up
+  const paid = new Set<string>()
+  if (signer && !meta.err && [...top].every((p) => PLAIN_PROGRAMS.has(p))) {
+    // A token account opened for the recipient also gains SOL (its rent): its owner is counted below instead
+    const tokenAccounts = new Set([...(meta.preTokenBalances ?? []), ...(meta.postTokenBalances ?? [])].map((b) => b.accountIndex))
+    keys.forEach((k, i) => {
+      if (k !== wallet && !tokenAccounts.has(i) && (meta.postBalances?.[i] ?? 0) - (meta.preBalances?.[i] ?? 0) > 0) paid.add(k)
+    })
+    const pre = new Map((meta.preTokenBalances ?? []).map((b) => [`${b.owner}|${b.mint}`, BigInt(b.uiTokenAmount.amount)]))
+    for (const b of meta.postTokenBalances ?? []) {
+      if (b.owner && b.owner !== wallet && BigInt(b.uiTokenAmount.amount) > (pre.get(`${b.owner}|${b.mint}`) ?? 0n)) paid.add(b.owner)
+    }
+  }
 
   return {
     signature: tx.transaction.signatures[0],
@@ -361,6 +412,8 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
     tokens,
     marks,
     lp,
+    funded,
+    paid,
   }
 }
 
@@ -523,78 +576,137 @@ function firstTransaction(txs: Tx[]) {
   return { signature: tx.signature, blockTime: tx.blockTime, apps: [...appsUsed(tx)], moves }
 }
 
-type Position = { cost: number; proceeds: number; opened: boolean; buys: number }
+type Position = {
+  cost: number
+  proceeds: number
+  opened: boolean
+  buys: number
+  /** Base units bought and sold in trades, and moved any other way (transfers, airdrops, deposits into pools) */
+  bought: bigint
+  sold: bigint
+  other: bigint
+  /** The wallet's balance change over every transaction read */
+  net: bigint
+}
+
+/** SOL's dollar price by UTC day, falling back to today's price */
+type SolPrice = (blockTime: number) => number
 
 /**
  * Buys and sells of each token, in dollars. A trade is a transaction the wallet signed where exactly one token
- * moved one way and SOL or dollars moved the other way. SOL is valued at today's price.
+ * moved one way and SOL or dollars moved the other way. SOL is valued at the price of the trade's day.
  */
-function positions(txs: Tx[], solPrice: number) {
+function positions(txs: Tx[], solPrice: SolPrice) {
   const book = new Map<string, Position>()
   for (const tx of txs) {
     if (tx.failed) continue
     for (const [mint, m] of tx.tokens) {
-      if (QUOTE_MINTS.has(mint) || m.decimals === 0 || book.has(mint)) continue
+      if (QUOTE_MINTS.has(mint) || m.decimals === 0) continue
       // Only positions opened in the transactions read can be scored: an older balance has an unknown cost
-      book.set(mint, { cost: 0, proceeds: 0, opened: m.pre === 0n, buys: 0 })
+      if (!book.has(mint)) book.set(mint, { cost: 0, proceeds: 0, opened: m.pre === 0n, buys: 0, bought: 0n, sold: 0n, other: 0n, net: 0n })
+      book.get(mint)!.net += delta(m)
     }
-    if (!tx.signer) continue
     const traded = [...tx.tokens].filter(([mint, m]) => !QUOTE_MINTS.has(mint) && m.decimals > 0)
-    if (traded.length !== 1) continue
-    const [mint, m] = traded[0]
     const stable = (mint: string) => (tx.tokens.has(mint) ? units(delta(tx.tokens.get(mint)!), tx.tokens.get(mint)!.decimals) : 0)
-    const dollars = solChange(tx) * solPrice + stable(USDC) + stable(USDT)
-    if (Math.abs(dollars) < 0.05) continue
-    const p = book.get(mint)!
-    if (delta(m) > 0n && dollars < 0) {
-      p.cost -= dollars
-      p.buys++
-    } else if (delta(m) < 0n && dollars > 0) p.proceeds += dollars
+    const dollars = solChange(tx) * solPrice(tx.blockTime) + stable(USDC) + stable(USDT)
+    const trade = tx.signer && traded.length === 1 && Math.abs(dollars) >= 0.05 ? traded[0] : null
+    for (const [mint, m] of traded) {
+      const p = book.get(mint)!
+      const d = delta(m)
+      if (trade?.[0] === mint && d > 0n && dollars < 0) {
+        p.cost -= dollars
+        p.buys++
+        p.bought += d
+      } else if (trade?.[0] === mint && d < 0n && dollars > 0) {
+        p.proceeds += dollars
+        p.sold -= d
+      } else p.other += d < 0n ? -d : d
+    }
   }
   return book
 }
 
-/** Token balances the wallet holds today, by mint */
-async function readBalances(url: string, wallet: string) {
-  const held = new Map<string, number>()
-  type Accounts = { value: { account: { data: { parsed: { info: { mint: string; tokenAmount: { uiAmount: number | null } } } } } }[] }
+type Held = Map<string, { ui: number; raw: bigint }>
+
+/** Token balances the wallet holds today, by mint: for display (ui) and to check the books (raw base units) */
+async function readBalances(url: string, wallet: string): Promise<Held> {
+  const held: Held = new Map()
+  type Accounts = {
+    value: { account: { data: { parsed: { info: { mint: string; tokenAmount: { amount: string; uiAmount: number | null } } } } } }[]
+  }
   for (const programId of [TOKEN_PROGRAM, TOKEN_2022]) {
     const res = await rpc<Accounts>(url, 'getTokenAccountsByOwner', [wallet, { programId }, { encoding: 'jsonParsed' }])
     for (const a of res.value) {
       const info = a.account.data.parsed.info
-      held.set(info.mint, (held.get(info.mint) ?? 0) + (info.tokenAmount.uiAmount ?? 0))
+      const h = held.get(info.mint) ?? { ui: 0, raw: 0n }
+      held.set(info.mint, { ui: h.ui + (info.tokenAmount.uiAmount ?? 0), raw: h.raw + BigInt(info.tokenAmount.amount) })
     }
   }
   return held
 }
 
-/** Dollar prices from Jupiter, by mint. Tokens Jupiter can't price are left out. */
+type Price = { usd: number; liquidity: number | null }
+
+/** Dollar prices from Jupiter, with the liquidity behind them, by mint. Tokens Jupiter can't price are left out. */
 async function readPrices(mints: string[]) {
-  const prices = new Map<string, number>()
+  const prices = new Map<string, Price>()
   for (let i = 0; i < mints.length; i += 50) {
     const ids = mints.slice(i, i + 50).join(',')
     const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids}`)
     if (!res.ok) continue
-    const body = (await res.json()) as Record<string, { usdPrice?: number } | null>
-    for (const [mint, p] of Object.entries(body)) if (p?.usdPrice != null) prices.set(mint, p.usdPrice)
+    const body = (await res.json()) as Record<string, { usdPrice?: number; liquidity?: number } | null>
+    for (const [mint, p] of Object.entries(body)) if (p?.usdPrice != null) prices.set(mint, { usd: p.usdPrice, liquidity: p.liquidity ?? null })
   }
   return prices
 }
 
+/** SOL's daily closing price over the year, kept in the edge cache so wallets share one request */
+async function readSolHistory(): Promise<Map<string, number>> {
+  const source = `https://api.coingecko.com/api/v3/coins/solana/market_chart/range?vs_currency=usd&from=${FROM}&to=${TO}`
+  const edge = typeof caches === 'undefined' ? null : (caches as unknown as { default: Cache }).default
+  const key = new Request(`https://wrapped.cache/sol-history/${YEAR}/${day(Date.now() / 1000)}`)
+  let res = edge && (await edge.match(key))
+  if (!res) {
+    res = await fetch(source, { headers: { Accept: 'application/json' } })
+    if (!res.ok) throw new Error(`SOL history ${res.status}`)
+    if (edge) {
+      const copy = new Response(res.clone().body, { headers: { 'Cache-Control': `public, max-age=${CACHE_SECONDS}` } })
+      await edge.put(key, copy).catch(() => {})
+    }
+  }
+  const { prices } = (await res.json()) as { prices: [number, number][] }
+  return new Map(prices.map(([t, p]) => [day(t / 1000), p]))
+}
+
 /** Smallest position worth calling a trade, in dollars */
 const MIN_TRADE = 10
+/** Books that don't balance by more than this share of what was bought are left out: some moves were not seen */
+const SLACK = 0.02
+/** A bag worth more than this share of the token's liquidity can't be sold near its price: left out rather than guessed */
+const MAX_LIQUIDITY_SHARE = 0.2
 
-async function bestAndWorst(txs: Tx[], held: Map<string, number>, solPrice: number) {
-  const book = [...positions(txs, solPrice)].filter(([, p]) => p.opened && p.buys > 0 && p.cost >= MIN_TRADE)
-  const stillHeld = book.filter(([mint]) => (held.get(mint) ?? 0) > 0).map(([mint]) => mint)
+async function bestAndWorst(txs: Tx[], held: Held, solPrice: SolPrice) {
+  const book = [...positions(txs, solPrice)].filter(([mint, p]) => {
+    if (!p.opened || p.buys === 0 || p.cost < MIN_TRADE) return false
+    const slack = (p.bought * BigInt(Math.round(SLACK * 1000))) / 1000n
+    const abs = (n: bigint) => (n < 0n ? -n : n)
+    // Tokens sent away, received for free or moved through a pool have no known dollar value
+    if (p.other > slack) return false
+    // What the books say is left must be what the wallet holds: otherwise trades were missed (a read capped
+    // mid-year, or a sale made elsewhere)
+    return abs(p.net - (held.get(mint)?.raw ?? 0n)) <= slack
+  })
+  const stillHeld = book.filter(([mint]) => (held.get(mint)?.ui ?? 0) > 0).map(([mint]) => mint)
   const prices = await readPrices(stillHeld.slice(0, 150))
   const scored = book.flatMap(([mint, p]) => {
-    const amount = held.get(mint) ?? 0
+    const amount = held.get(mint)?.ui ?? 0
     const price = prices.get(mint)
     // A balance Jupiter can't price can't be valued: the position is left out rather than guessed
     if (amount > 0 && price == null) return []
-    const value = p.proceeds + amount * (price ?? 0)
-    return [{ mint, cost: p.cost, value, pnl: value - p.cost, open: amount * (price ?? 0) >= 1 }]
+    const open = amount * (price?.usd ?? 0)
+    if (open >= 1 && price?.liquidity != null && open > price.liquidity * MAX_LIQUIDITY_SHARE) return []
+    const value = p.proceeds + open
+    return [{ mint, cost: p.cost, value, pnl: value - p.cost, open: open >= 1 }]
   })
   const best = scored.reduce<(typeof scored)[number] | null>((b, t) => (t.pnl > 0 && (!b || t.pnl > b.pnl) ? t : b), null)
   const worst = scored.reduce<(typeof scored)[number] | null>((w, t) => (t.pnl < 0 && (!w || t.pnl < w.pnl) ? t : w), null)
@@ -672,6 +784,9 @@ const HYLO_MINTS = ['5YMkXAYccHSGnHn9nob9xEvv6Pvka9DZWH7nTbotTu9E', '4sWNB8zGWHk
 
 /** The Wrapped checklist: things a Solana user may have done this year */
 const CHECKS: Check[] = [
+  { id: 'metadao', label: 'MetaDAO investor', match: (tx) => tx.signer && tx.funded },
+  { id: 'stocks', label: 'Bought a tokenized stock', match: () => false },
+  { id: 'swissborg', label: 'Deposited on SwissBorg', match: () => false },
   {
     id: 'dino',
     label: 'Bought the first on-chain dino',
@@ -694,14 +809,63 @@ const CHECKS: Check[] = [
   { id: 'phoenix', label: 'Phoenix', match: touches(PHOENIX) },
 ]
 
+/** Checklist items found outside the transactions' own programs and mints */
+type Found = Partial<Record<string, { count: number; held?: boolean; unit?: string }>>
+
 /** How many transactions touched each item of the checklist, and whether the wallet holds its token */
-function checklist(txs: Tx[], pumpTokens: number, held: Map<string, number> | null): WrappedCheck[] {
-  return CHECKS.map((c) => ({
-    id: c.id,
-    label: c.label,
-    count: c.id === 'pump' ? pumpTokens : txs.filter((tx) => !tx.failed && c.match(tx)).length,
-    held: !!c.mints?.some((m) => (held?.get(m) ?? 0) > 0),
-  }))
+function checklist(txs: Tx[], held: Held | null, found: Found): WrappedCheck[] {
+  return CHECKS.map((c) => {
+    const f = found[c.id]
+    const count = txs.filter((tx) => !tx.failed && c.match(tx)).length
+    return {
+      id: c.id,
+      label: c.label,
+      ...(f && f.count >= count ? { count: f.count, ...(f.unit && { unit: f.unit }) } : { count }),
+      held: !!f?.held || !!c.mints?.some((m) => (held?.get(m)?.ui ?? 0) > 0),
+    }
+  })
+}
+
+/** Tokenized stocks (xStocks, Sunrise/Backpack Securities, Ondo...): Jupiter tags them "stocks" once verified */
+const isStock = (t: JupiterToken | undefined) => !!t?.tags?.includes('stocks') && t.tags.includes('verified')
+
+/** Transactions that bought a tokenized stock, and whether the wallet holds one today */
+async function tokenizedStocks(txs: Tx[], held: Held | null, jupiter: JupiterLookup) {
+  const received = new Set<string>()
+  for (const tx of txs) {
+    if (tx.failed) continue
+    for (const [mint, m] of tx.tokens) if (!QUOTE_MINTS.has(mint) && m.decimals > 0 && delta(m) > 0n) received.add(mint)
+  }
+  const holding = [...(held ?? [])].filter(([, h]) => h.ui > 0).map(([mint]) => mint)
+  // Busy wallets touch thousands of coins: the most recent ones are looked up
+  const tokens = await jupiter([...received].reverse().slice(0, 400).concat(holding.slice(0, 100)))
+  const stocks = new Set([...tokens.values()].filter(isStock).map((t) => t.id))
+  return {
+    count: txs.filter((tx) => !tx.failed && [...tx.tokens].some(([mint, m]) => stocks.has(mint) && delta(m) > 0n)).length,
+    held: holding.some((mint) => stocks.has(mint)),
+  }
+}
+
+/** Transfers to SwissBorg: the addresses the wallet paid most, kept when SwissBorg swept them to its hot wallet */
+async function swissborgDeposits(url: string, txs: Tx[]) {
+  const paid = new Map<string, number>()
+  for (const tx of txs) for (const to of tx.paid) paid.set(to, (paid.get(to) ?? 0) + 1)
+  const candidates = [...paid].sort((a, b) => b[1] - a[1]).slice(0, MAX_RECIPIENTS)
+  const swept = await Promise.all(
+    candidates.map(async ([address]) => {
+      if (address === SWISSBORG_HOT) return true
+      const res = await rpc<Page<FullTransaction>>(url, 'getTransactionsForAddress', [
+        address,
+        { transactionDetails: 'full', encoding: 'json', maxSupportedTransactionVersion: 0, sortOrder: 'desc', limit: 10 },
+      ]).catch(() => null)
+      return !!res?.data.some((tx) => {
+        const m = tx.transaction.message
+        const signers = m.accountKeys.slice(0, m.header.numRequiredSignatures)
+        return signers.includes(address) && (signers.includes(SWISSBORG_SWEEPER) || m.accountKeys.includes(SWISSBORG_HOT))
+      })
+    }),
+  )
+  return candidates.reduce((n, [, count], i) => n + (swept[i] ? count : 0), 0)
 }
 
 type Asset = {
@@ -714,35 +878,45 @@ type Asset = {
 }
 type TokenInfo = { symbol?: string; name?: string; images: string[] }
 
-type JupiterToken = { id: string; symbol?: string; name?: string; icon?: string }
+type JupiterToken = { id: string; symbol?: string; name?: string; icon?: string; tags?: string[] }
 
-/** Jupiter's token list: its icons sit on its own CDN, steadier than IPFS gateways */
-async function jupiterTokens(mints: string[]) {
-  const out = new Map<string, JupiterToken>()
-  for (let i = 0; i < mints.length; i += 100) {
-    const res = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${mints.slice(i, i + 100).join(',')}`)
-    if (!res.ok) continue
-    for (const t of (await res.json()) as JupiterToken[]) out.set(t.id, t)
+/** Jupiter's token list: icons on its own CDN (steadier than IPFS gateways) and tags */
+type JupiterLookup = (mints: string[]) => Promise<Map<string, JupiterToken>>
+
+/** Looks each mint up once per request, however many parts of the answer ask for it */
+function jupiterLookup(): JupiterLookup {
+  const known = new Map<string, JupiterToken | null>()
+  return async (mints) => {
+    const missing = [...new Set(mints)].filter((m) => !known.has(m))
+    await Promise.all(
+      Array.from({ length: Math.ceil(missing.length / 100) }, async (_, i) => {
+        const batch = missing.slice(i * 100, i * 100 + 100)
+        const res = await fetch(`https://lite-api.jup.ag/tokens/v2/search?query=${batch.join(',')}`).catch(() => null)
+        if (!res?.ok) return
+        for (const t of (await res.json()) as JupiterToken[]) known.set(t.id, t)
+        for (const m of batch) if (!known.has(m)) known.set(m, null)
+      }),
+    )
+    return new Map(mints.flatMap((m) => (known.get(m) ? [[m, known.get(m)!] as const] : [])))
   }
-  return out
 }
 
 /**
  * Symbol, name and image candidates for each mint. Images are tried in order by the page: Jupiter's copy first,
  * then Helius's image CDN, then the original link (IPFS gateways often rate limit).
  */
-async function describe(url: string, mints: string[]): Promise<Map<string, TokenInfo>> {
+async function describe(url: string, mints: string[], jupiter: JupiterLookup): Promise<Map<string, TokenInfo>> {
   const out = new Map<string, TokenInfo>([[SOL_MINT, { symbol: 'SOL', name: 'Solana', images: [] }]])
   const ids = [...new Set(mints)].filter((m) => !out.has(m))
   if (!ids.length) return out
-  const [assets, jupiter] = await Promise.all([
+  const [assets, listed] = await Promise.all([
     rpc<(Asset | null)[]>(url, 'getAssetBatch', { ids }).catch((): (Asset | null)[] => []),
-    jupiterTokens(ids).catch(() => new Map<string, JupiterToken>()),
+    jupiter(ids).catch(() => new Map<string, JupiterToken>()),
   ])
   const byId = new Map(assets.filter((a): a is Asset => !!a).map((a) => [a.id, a]))
   for (const mint of ids) {
     const a = byId.get(mint)
-    const j = jupiter.get(mint)
+    const j = listed.get(mint)
     const file = a?.content?.files?.[0]
     const images = [j?.icon, file?.cdn_uri, a?.content?.links?.image, file?.uri].filter((u): u is string => !!u && /^https:\/\//.test(u))
     out.set(mint, {
@@ -861,26 +1035,40 @@ async function readOwnership(key: string, wallet: string): Promise<Wrapped['owne
 
 export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped> {
   const url = env.HELIUS_RPC_URL
-  const [calendar, firstSeen, read, held, solPrice, ownership] = await Promise.all([
+  const jupiter = jupiterLookup()
+  const [calendar, firstSeen, read, held, solToday, solHistory, ownership] = await Promise.all([
     readCalendar(url, wallet),
     readFirstSeen(url, wallet).catch(() => null),
     readTransactions(url, wallet),
     readBalances(url, wallet).catch(() => null),
     readPrices([SOL_MINT])
-      .then((p) => p.get(SOL_MINT) ?? null)
+      .then((p) => p.get(SOL_MINT)?.usd ?? null)
       .catch(() => null),
+    readSolHistory().catch(() => null),
     env.RESOLVED_API_KEY ? readOwnership(env.RESOLVED_API_KEY, wallet) : Promise.resolve(null),
   ])
   const { topMints, ...summary } = summarise(read.txs)
   const first = firstTransaction(read.txs)
-  const trades = held && solPrice ? await bestAndWorst(read.txs, held, solPrice).catch(() => null) : null
+  // Today's price from Jupiter, or the last day of the history when Jupiter doesn't answer
+  const solNow = solToday ?? (solHistory?.size ? [...solHistory.values()].at(-1)! : null)
+  const solPrice: SolPrice | null = solNow ? (t) => solHistory?.get(day(t)) ?? solNow : null
 
-  const info = await describe(url, [
-    ...topMints.map(([mint]) => mint),
-    ...(first?.moves.map((m) => m.mint) ?? []),
-    ...(trades?.best ? [trades.best.mint] : []),
-    ...(trades?.worst ? [trades.worst.mint] : []),
+  const [trades, stocks, swissborg] = await Promise.all([
+    held && solPrice ? bestAndWorst(read.txs, held, solPrice).catch(() => null) : null,
+    tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
+    swissborgDeposits(url, read.txs).catch(() => 0),
   ])
+
+  const info = await describe(
+    url,
+    [
+      ...topMints.map(([mint]) => mint),
+      ...(first?.moves.map((m) => m.mint) ?? []),
+      ...(trades?.best ? [trades.best.mint] : []),
+      ...(trades?.worst ? [trades.worst.mint] : []),
+    ],
+    jupiter,
+  )
   const named = <T extends { mint: string }>(t: T) => ({ ...t, ...(info.get(t.mint) ?? { images: [] }) })
 
   return {
@@ -904,8 +1092,15 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
         positions: trades.positions,
         best: trades.best && named(trades.best),
         worst: trades.worst && named(trades.worst),
+        solPricing: solHistory?.size ? 'daily' : 'today',
       },
-      checks: checklist(read.txs, summary.pumpTokens, held),
+      checks: checklist(read.txs, held, {
+        pump: { count: summary.pumpTokens, unit: 'coin' },
+        stocks,
+        swissborg: { count: swissborg, unit: 'deposit' },
+        // 01Resolved counts every ICO the wallet joined, beyond the transactions read
+        metadao: { count: ownership?.icos.length ?? 0, unit: 'ICO', held: !!ownership?.holdings.length },
+      }),
     },
     ownership,
   }
@@ -944,7 +1139,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v6/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v7/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {

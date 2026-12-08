@@ -187,7 +187,7 @@ function Slides({ data }: { data: WrappedData }) {
   return (
     <div className="mx-auto flex max-w-[1072px] flex-col items-center px-4 pt-3 pb-12 sm:pt-6">
       <div
-        className="relative isolate flex h-[min(740px,calc(100svh-150px))] min-h-[540px] w-full max-w-[440px] flex-col overflow-hidden rounded-3xl border border-line bg-card shadow-float select-none"
+        className="relative isolate flex h-[min(740px,calc(100svh-150px))] min-h-[540px] w-full max-w-[440px] flex-col overflow-clip rounded-3xl border border-line bg-card shadow-float select-none"
         onTouchStart={(e) => (touch.current = e.touches[0].clientX)}
         onTouchEnd={(e) => {
           if (touch.current == null) return
@@ -221,7 +221,7 @@ function Slides({ data }: { data: WrappedData }) {
           </>
         )}
 
-        <div key={slides[index].key} className="slide-in relative flex flex-1 flex-col justify-center overflow-y-auto px-7 py-8">
+        <div key={slides[index].key} className="slide-in relative flex flex-1 flex-col justify-center-safe overflow-y-auto px-7 py-8">
           {slides[index].content}
         </div>
 
@@ -425,8 +425,9 @@ function buildSlides(w: WrappedData): Slide[] {
             </div>
           )}
           <p className="mt-8 text-xs text-muted">
-            Estimated from the SOL and dollars you put in and got back{!s.complete && ' in the transactions we read'}. SOL and positions you still hold are valued at
-            today’s price.
+            Estimated from the SOL and dollars you put in and got back, with SOL at{' '}
+            {t.solPricing === 'daily' ? 'its price on the day of each trade' : 'today’s price'}. Positions you still hold are valued at today’s price. Coins
+            you sent away or moved outside a trade are left out.
           </p>
         </div>
       ),
@@ -437,43 +438,25 @@ function buildSlides(w: WrappedData): Slide[] {
     const ticked = (c: (typeof s.checks)[number]) => c.count > 0 || c.held
     const done = s.checks.filter(ticked).length
     const detail = (c: (typeof s.checks)[number]) =>
-      c.count > 0 ? `✓ ${formatNumber(c.count)} ${c.id === 'pump' ? (c.count === 1 ? 'coin' : 'coins') : 'tx'}` : c.held ? '✓ Holding' : 'Not this year'
+      c.count > 0 ? `✓ ${formatNumber(c.count)} ${c.unit ? (c.count === 1 ? c.unit : `${c.unit}s`) : 'tx'}` : c.held ? '✓ Holding' : 'Not this year'
     slides.push({
       key: 'checklist',
       content: (
         <div>
           <Label>Your Solana checklist</Label>
-          <p className="mt-2 text-5xl leading-none font-bold tabular-nums">
+          <p className="mt-2 text-4xl leading-none font-bold tabular-nums">
             <span className="text-brand-gradient">{done}</span>
             <span className="text-muted"> / {s.checks.length}</span>
           </p>
-          <p className="mt-2 text-muted">{done === 0 ? 'Plenty left to try next year.' : done === s.checks.length ? 'You did it all.' : 'Ticked this year.'}</p>
-          <div className="mt-4 grid grid-cols-2 gap-1.5">
+          <p className="mt-1 text-sm text-muted">{done === 0 ? 'Plenty left to try next year.' : done === s.checks.length ? 'You did it all.' : 'Ticked this year.'}</p>
+          <div className="mt-3 grid grid-cols-2 gap-1">
             {s.checks.map((c) => (
-              <div key={c.id} className={cx('rounded-xl border px-2.5 py-2', ticked(c) ? 'border-brand/30 bg-brand/10' : 'border-line bg-surface')}>
+              <div key={c.id} className={cx('rounded-lg border px-2.5 py-1.5', ticked(c) ? 'border-brand/30 bg-brand/10' : 'border-line bg-surface')}>
                 <p className={cx('text-xs leading-tight font-bold', !ticked(c) && 'text-muted')}>{c.label}</p>
-                <p className={cx('mt-0.5 text-[11px]', ticked(c) ? 'text-brand-dark' : 'text-muted')}>{detail(c)}</p>
+                <p className={cx('text-[11px] leading-tight', ticked(c) ? 'text-brand-dark' : 'text-muted')}>{detail(c)}</p>
               </div>
             ))}
           </div>
-        </div>
-      ),
-    })
-  }
-
-  if (s.feesSol > 0) {
-    slides.push({
-      key: 'fees',
-      content: (
-        <div>
-          <Label>{s.complete ? 'All year, you paid' : 'You paid at least'}</Label>
-          <Big>{formatNumber(s.feesSol, s.feesSol < 1 ? 4 : 2)} SOL</Big>
-          <p className="mt-1 text-lg font-medium">in network fees.</p>
-          <p className="mt-6 text-muted">
-            {s.complete
-              ? `For ${formatNumber(s.analysed)} transactions. Try that on another chain.`
-              : `Counted over ${formatNumber(s.analysed)} of your transactions.`}
-          </p>
         </div>
       ),
     })
