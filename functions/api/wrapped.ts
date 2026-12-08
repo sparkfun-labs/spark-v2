@@ -7,8 +7,8 @@
  *   transactions in full from both ends of the year (fees, apps, tokens, first move, trades, protocols touched).
  *   Both reads are capped so one wallet costs a bounded number of Helius calls; the answer says when a cap was reached.
  * - Helius getTokenAccountsByOwner and Jupiter's price API: what the wallet holds today and its value, to finish the
- *   math on positions still open (best and worst trade). CoinGecko's daily SOL price values each trade's SOL at
- *   the price of its day.
+ *   math on positions still open (best and worst trade). The daily SOL price (CoinGecko, or Kraken when CoinGecko
+ *   doesn't answer) values each trade's SOL at the price of its day.
  * - Jupiter's token list (tag "stocks"): tokenized stocks the wallet bought (xStocks, Sunrise/Backpack, Ondo).
  * - A second look at the addresses the wallet sent funds to: SwissBorg sweeps its deposit addresses to its hot wallet.
  * - 01Resolved wallet analytics (secret RESOLVED_API_KEY, optional): ICOs joined, decision-market trading and
@@ -660,22 +660,36 @@ async function readPrices(mints: string[]) {
   return prices
 }
 
-/** SOL's daily closing price over the year, kept in the edge cache so wallets share one request */
-async function readSolHistory(): Promise<Map<string, number>> {
-  const source = `https://api.coingecko.com/api/v3/coins/solana/market_chart/range?vs_currency=usd&from=${FROM}&to=${TO}`
-  const edge = typeof caches === 'undefined' ? null : (caches as unknown as { default: Cache }).default
-  const key = new Request(`https://wrapped.cache/sol-history/${YEAR}/${day(Date.now() / 1000)}`)
-  let res = edge && (await edge.match(key))
-  if (!res) {
-    res = await fetch(source, { headers: { Accept: 'application/json' } })
-    if (!res.ok) throw new Error(`SOL history ${res.status}`)
-    if (edge) {
-      const copy = new Response(res.clone().body, { headers: { 'Cache-Control': `public, max-age=${CACHE_SECONDS}` } })
-      await edge.put(key, copy).catch(() => {})
-    }
+/** SOL's daily price over the year, by UTC day: CoinGecko, or Kraken when CoinGecko refuses */
+async function fetchSolHistory(): Promise<Record<string, number>> {
+  // CoinGecko answers 403 to requests without a user agent, which is how a Worker's fetch goes out
+  const gecko = await fetch(`https://api.coingecko.com/api/v3/coins/solana/market_chart/range?vs_currency=usd&from=${FROM}&to=${TO}`, {
+    headers: { Accept: 'application/json', 'User-Agent': 'spark-wrapped/1.0' },
+  }).catch(() => null)
+  if (gecko?.ok) {
+    const { prices } = (await gecko.json()) as { prices: [number, number][] }
+    if (prices?.length) return Object.fromEntries(prices.map(([t, p]) => [day(t / 1000), p]))
   }
-  const { prices } = (await res.json()) as { prices: [number, number][] }
-  return new Map(prices.map(([t, p]) => [day(t / 1000), p]))
+  // Kraken's daily candles: [time, open, high, low, close, ...]
+  const kraken = await fetch(`https://api.kraken.com/0/public/OHLC?pair=SOLUSD&interval=1440&since=${FROM}`)
+  if (!kraken.ok) throw new Error(`SOL history ${gecko?.status ?? 'error'} / ${kraken.status}`)
+  const body = (await kraken.json()) as { error: string[]; result?: Record<string, [number, string, string, string, string][] | number> }
+  const rows = Object.values(body.result ?? {}).find(Array.isArray)
+  if (!rows?.length) throw new Error(`SOL history: ${body.error.join(', ') || 'empty'}`)
+  return Object.fromEntries(rows.map((r) => [day(r[0]), Number(r[4])]))
+}
+
+/** SOL's daily price over the year, kept in the edge cache so wallets share one request a day */
+async function readSolHistory(): Promise<Map<string, number>> {
+  const edge = typeof caches === 'undefined' ? null : (caches as unknown as { default: Cache }).default
+  const key = new Request(`https://wrapped.cache/sol-history/v2/${YEAR}/${day(Date.now() / 1000)}`)
+  const hit = edge && (await edge.match(key))
+  const history = hit ? ((await hit.json()) as Record<string, number>) : await fetchSolHistory()
+  if (edge && !hit) {
+    const copy = new Response(JSON.stringify(history), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${CACHE_SECONDS}` } })
+    await edge.put(key, copy).catch(() => {})
+  }
+  return new Map(Object.entries(history))
 }
 
 /** Smallest position worth calling a trade, in dollars */
@@ -1139,7 +1153,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v7/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v8/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
