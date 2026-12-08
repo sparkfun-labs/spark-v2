@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useWallet } from '@solana/wallet-adapter-react'
-import { Button, Glow, Pill, cx } from '../components/ui'
+import { ArrowUpRight, Button, Glow, Pill, cx } from '../components/ui'
 import { CountUp } from '../components/CountUp'
 import { useConnectWallet, isPhone } from '../components/ConnectWallet'
 import { IDEAS } from '../data/ideas'
@@ -545,6 +545,9 @@ function cardStats(w: WrappedData): CardStat[] {
 
 /* ---------- Share card ---------- */
 
+/** Where the last slide sends people next: the ownership coins live on Spark */
+const SPARK_APP = 'https://app.justspark.fun/GmhCYpqVxUFwtcepZ7equctmxPKXH1GNQqhSEukjmPgj'
+
 function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnType<typeof persona>; stats: CardStat[] }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [url, setUrl] = useState<string | null>(null)
@@ -611,6 +614,10 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
         </Button>
       </div>
       {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X saves the card first, so you can attach it to your post.</p>}
+      <Button variant="dark" href={SPARK_APP} className="mt-5 w-full">
+        Check what's new on ownership coins
+        <ArrowUpRight />
+      </Button>
     </div>
   )
 }
