@@ -1149,7 +1149,9 @@ async function swissborgDeposits(url: string, txs: Tx[]) {
     return !!res?.data.some((tx) => {
       const m = tx.transaction.message
       const signers = m.accountKeys.slice(0, m.header.numRequiredSignatures)
-      return signers.includes(address) && (signers.includes(SWISSBORG_SWEEPER) || m.accountKeys.includes(SWISSBORG_HOT))
+      // SwissBorg's sweeper key co-signs every sweep; a token deposit can be swept by a SwissBorg fee payer rather
+      // than the deposit address itself. Otherwise the address must send to SwissBorg's hot wallet itself.
+      return signers.includes(SWISSBORG_SWEEPER) || (signers.includes(address) && m.accountKeys.includes(SWISSBORG_HOT))
     })
   }
   const swept: boolean[] = []
@@ -1448,7 +1450,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v12/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v13/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
