@@ -132,9 +132,13 @@ const FUND = 'dabc6fdd9871ae07' // sha256("global:fund")[0..8]
  */
 const SWISSBORG_HOT = 'DMe3ddj7awSR3LFC64rjmCPexsrSv33QAxFoJux4vGH3'
 const SWISSBORG_SWEEPER = 'EbsUZEFAU23Z2SgAymFtU2hADLiyNLzaPLKiJfvpKnE7'
-/** Addresses paid by the wallet that are looked at a second time, the most paid first, and how many at once */
-const MAX_RECIPIENTS = 120
-const SWEEP_CONCURRENCY = 30
+/**
+ * Addresses paid by the wallet that are looked at a second time, the most paid first, and how many at once. A user's
+ * own deposit address is reused, so it ranks high; one paid once may be missed, which only lowers the count. Each is
+ * one request, and more at once only buy Helius 429s: 120 at 30 at once took ~20 s on a busy wallet, this takes ~6 s.
+ */
+const MAX_RECIPIENTS = 30
+const SWEEP_CONCURRENCY = 6
 /** Transactions read after the wallet's first payment to an address, looking for SwissBorg's sweep (address-poisoning dust often lands in between) */
 const SWEEP_WINDOW = 10
 
@@ -1165,12 +1169,34 @@ async function swissborgDeposits(url: string, txs: Tx[]) {
       const signers = m.accountKeys.slice(0, m.header.numRequiredSignatures)
       // SwissBorg's sweeper key co-signs every sweep; a token deposit can be swept by a SwissBorg fee payer rather
       // than the deposit address itself. Otherwise the address must send to SwissBorg's hot wallet itself.
-      return signers.includes(SWISSBORG_SWEEPER) || (signers.includes(address) && m.accountKeys.includes(SWISSBORG_HOT))
+      const swissborg = signers.includes(SWISSBORG_SWEEPER) || (signers.includes(address) && m.accountKeys.includes(SWISSBORG_HOT))
+      // The sweeper also co-signs SwissBorg's withdrawals: in a sweep the money leaves the address, it doesn't land there
+      return swissborg && sendsOut(tx, address)
     })
   }
-  const swept: boolean[] = []
-  for (let i = 0; i < candidates.length; i += SWEEP_CONCURRENCY) swept.push(...(await Promise.all(candidates.slice(i, i + SWEEP_CONCURRENCY).map(isSwept))))
+  const swept: boolean[] = new Array(candidates.length)
+  let next = 0
+  const worker = async () => {
+    while (next < candidates.length) {
+      const i = next++
+      swept[i] = await isSwept(candidates[i])
+    }
+  }
+  await Promise.all(Array.from({ length: SWEEP_CONCURRENCY }, worker))
   return candidates.reduce((n, [, p], i) => n + (swept[i] ? p.count : 0), 0)
+}
+
+/** Whether SOL (beyond the fee it paid) or a token owned by the address left it in this transaction */
+function sendsOut(tx: FullTransaction, address: string) {
+  const meta = tx.meta
+  if (!meta || meta.err) return false
+  const keys = [...tx.transaction.message.accountKeys, ...(meta.loadedAddresses?.writable ?? []), ...(meta.loadedAddresses?.readonly ?? [])]
+  const at = keys.indexOf(address)
+  if (at >= 0 && (meta.postBalances?.[at] ?? 0) - (meta.preBalances?.[at] ?? 0) + (at === 0 ? meta.fee : 0) < 0) return true
+  const owned = new Map<string, bigint>()
+  for (const b of meta.preTokenBalances ?? []) if (b.owner === address) owned.set(b.mint, (owned.get(b.mint) ?? 0n) + BigInt(b.uiTokenAmount.amount))
+  for (const b of meta.postTokenBalances ?? []) if (b.owner === address) owned.set(b.mint, (owned.get(b.mint) ?? 0n) - BigInt(b.uiTokenAmount.amount))
+  return [...owned.values()].some((left) => left > 0n)
 }
 
 type Asset = {
@@ -1499,7 +1525,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v14/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v15/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
