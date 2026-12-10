@@ -528,7 +528,13 @@ function buildSlides(w: WrappedData): Slide[] {
       key: 'fairscore',
       content: (
         <div>
-          <Label>Your FairScore</Label>
+          <div className="flex items-center gap-2.5">
+            {/* FairScale's icon is white: it sits on a dark tile in both themes */}
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-black">
+              <img src="/apps/fairscale.svg" alt="FairScale" className="h-5 w-auto" />
+            </span>
+            <Label>Your FairScore</Label>
+          </div>
           <Big>
             <span className="text-brand-gradient">
               <CountUp value={formatNumber(f.score, f.max === 100 ? 1 : 0)} />
