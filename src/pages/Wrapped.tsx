@@ -106,7 +106,11 @@ function Story({ wallet }: { wallet: string }) {
   useEffect(() => {
     let live = true
     fetchWrapped(wallet)
-      .then((d) => live && setData(d))
+      .then((d) => {
+        preloadAppLogos([...d.solana.apps, ...d.solana.ripping.map((r) => ({ name: r.platform }))])
+        for (const src of d.solana.hit?.images.slice(0, 1) ?? []) new Image().src = src
+        if (live) setData(d)
+      })
       .catch((e: Error) => live && setError(e.message))
     return () => {
       live = false
@@ -225,8 +229,7 @@ function Slides({ data }: { data: WrappedData }) {
           {slides[index].content}
         </div>
 
-        <div className="relative z-10 flex items-center justify-between px-5 pb-4 text-xs text-muted">
-          <span className="font-mono">{shortAddress(data.wallet)}</span>
+        <div className="relative z-10 flex items-center justify-end px-5 pb-4 text-xs text-muted">
           <span>
             {index + 1} / {slides.length}
           </span>
@@ -349,7 +352,10 @@ function buildSlides(w: WrappedData): Slide[] {
                     <AppLogo name={a.name} size={i === 0 ? 36 : 26} />
                     <span className={cx('truncate font-bold', i === 0 ? 'text-3xl' : 'text-lg')}>{a.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-sm text-muted">{formatNumber(a.count)} tx</span>
+                  <span className="shrink-0 text-right font-mono text-sm text-muted">
+                    {formatNumber(a.count)} {a.count === 1 ? 'action' : 'actions'}
+                    {a.tx > a.count && <span className="block text-[11px] opacity-70">{formatNumber(a.tx)} tx</span>}
+                  </span>
                 </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-surface-hover">
                   <div className="bar-grow h-full rounded-full bg-brand-gradient" style={{ width: `${(a.count / max) * 100}%`, animationDelay: `${i * 90}ms` }} />
@@ -399,36 +405,158 @@ function buildSlides(w: WrappedData): Slide[] {
           <div className="mt-8 grid grid-cols-3 gap-2">
             <Tile label="Tokens" value={s.tokensTouched} />
             <Tile label="Pump coins" value={s.pumpTokens} />
-            <Tile label="NFTs" value={s.nfts} />
+            <Tile label="NFTs held" value={s.nfts} />
           </div>
         </div>
       ),
     })
   }
 
-  if (s.trades && (s.trades.best || s.trades.worst)) {
-    const t = s.trades
+  if (s.trades) {
+    const note = (
+      <p className="mt-6 text-xs text-muted">
+        What the coins you sold brought back, minus what they cost you. SOL at {s.trades.solPricing === 'daily' ? 'its price on the day of each trade' : 'today’s price'}.
+        Coins you still hold are not counted.
+      </p>
+    )
+    for (const [key, label, trade] of [
+      ['best', 'Your best trade', s.trades.best],
+      ['worst', 'Your worst trade', s.trades.worst],
+    ] as const) {
+      if (!trade) continue
+      slides.push({
+        key: `trade-${key}`,
+        content: (
+          <div>
+            <Label>{label}</Label>
+            <Trade trade={trade} />
+            {note}
+          </div>
+        ),
+      })
+    }
+  }
+
+  if (s.ripping.length) {
+    const packs = s.ripping.reduce((n, r) => n + r.packs, 0)
+    const spent = s.ripping.reduce((n, r) => n + r.spent, 0)
+    const recovered = s.ripping.reduce((n, r) => n + r.recovered, 0)
+    const cards = s.ripping.reduce((n, r) => n + r.cards, 0)
     slides.push({
-      key: 'trades',
+      key: 'ripping',
       content: (
         <div>
-          {t.best && (
+          <Label>Ripping</Label>
+          {packs > 0 ? (
             <>
-              <Label>Your best trade</Label>
-              <Trade trade={t.best} />
+              <Big>
+                <CountUp value={formatNumber(packs)} />
+              </Big>
+              <p className="mt-1 text-lg font-medium">
+                {packs === 1 ? 'pack' : 'packs'} ripped, for {formatUsd(spent)}.
+              </p>
             </>
+          ) : (
+            <p className="mt-3 text-4xl leading-tight font-bold">{formatNumber(cards)} vaulted collectibles</p>
           )}
-          {t.worst && (
-            <div className={t.best ? 'mt-8' : ''}>
-              <Label>Your worst trade</Label>
-              <Trade trade={t.worst} />
-            </div>
+          <div className="mt-6 flex flex-col gap-3">
+            {s.ripping.map((r) => (
+              <div key={r.platform} className="rounded-2xl border border-line bg-surface px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2.5">
+                    <AppLogo name={r.platform} size={26} />
+                    <span className="text-lg font-bold">{r.platform}</span>
+                  </span>
+                  <span className="font-mono text-sm text-muted">
+                    {formatNumber(r.packs)} {r.packs === 1 ? 'pack' : 'packs'}
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-muted">
+                  {[
+                    r.spent > 0 && `${formatUsd(r.spent)} spent`,
+                    r.soldBack > 0 && `${formatNumber(r.soldBack)} sold back for ${formatUsd(r.recovered)}`,
+                    `${formatNumber(r.cards)} ${r.cards === 1 ? 'card' : 'cards'} kept`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+            ))}
+          </div>
+          {packs > 0 && (
+            <p className="mt-5 text-muted">
+              {recovered > 0 && (
+                <>
+                  Sold back for <span className="font-bold text-ink">{formatUsd(recovered)}</span>,{' '}
+                </>
+              )}
+              <span className="font-bold text-ink">{formatNumber(cards)}</span> {cards === 1 ? 'card' : 'cards'} still in your vault.
+            </p>
           )}
-          <p className="mt-8 text-xs text-muted">
-            Estimated from the SOL and dollars you put in and got back, with SOL at{' '}
-            {t.solPricing === 'daily' ? 'its price on the day of each trade' : 'today’s price'}. Positions you still hold are valued at today’s price. Coins
-            you sent away or moved outside a trade are left out.
+        </div>
+      ),
+    })
+  }
+
+  if (s.hit) {
+    const h = s.hit
+    slides.push({
+      key: 'hit',
+      content: (
+        <div>
+          <Label>Your biggest hit</Label>
+          <div className="mt-5 flex justify-center">
+            <CardImage images={h.images} label={h.name} />
+          </div>
+          <p className="mt-5 text-2xl leading-tight font-bold text-balance">{h.name}</p>
+          <p className="mt-2 flex items-center gap-2 text-sm text-muted">
+            <AppLogo name={h.platform} size={18} />
+            Pulled on {h.platform}
           </p>
+          <p className="mt-4 text-4xl leading-none font-bold">
+            <span className="text-brand-gradient">{formatUsd(h.value)}</span>
+          </p>
+          <p className="mt-2 text-sm text-muted">{h.how === 'sold' ? `What ${h.platform} paid to buy it back.` : `Its insured value on ${h.platform}.`}</p>
+        </div>
+      ),
+    })
+  }
+
+  if (s.fairScore) {
+    const f = s.fairScore
+    slides.push({
+      key: 'fairscore',
+      content: (
+        <div>
+          <div className="flex items-center gap-2.5">
+            {/* FairScale's icon is white: it sits on a dark tile in both themes */}
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-black">
+              <img src="/apps/fairscale.svg" alt="FairScale" className="h-5 w-auto" />
+            </span>
+            <Label>Your FairScore</Label>
+          </div>
+          <Big>
+            <span className="text-brand-gradient">
+              <CountUp value={formatNumber(f.score, f.max === 100 ? 1 : 0)} />
+            </span>
+            <span className="text-2xl font-medium text-muted"> / {f.max}</span>
+          </Big>
+          {f.tier && (
+            <p className="mt-3">
+              <span className="rounded-full border border-brand/40 bg-brand/10 px-3 py-1 text-sm font-bold text-brand capitalize">{f.tier}</span>
+            </p>
+          )}
+          <p className="mt-6 text-muted text-pretty">
+            FairScale scores how trustworthy a wallet is on Solana, from how it holds, trades, earns and shows up over time.
+          </p>
+          <a
+            href="https://fairscale.xyz"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="relative z-20 mt-5 inline-block text-sm text-muted underline underline-offset-4 hover:text-ink"
+          >
+            See it on FairScale
+          </a>
         </div>
       ),
     })
@@ -438,7 +566,7 @@ function buildSlides(w: WrappedData): Slide[] {
     const ticked = (c: (typeof s.checks)[number]) => c.count > 0 || c.held
     const done = s.checks.filter(ticked).length
     const detail = (c: (typeof s.checks)[number]) =>
-      c.count > 0 ? `✓ ${formatNumber(c.count)} ${c.unit ? (c.count === 1 ? c.unit : `${c.unit}s`) : 'tx'}` : c.held ? '✓ Holding' : 'Not this year'
+      c.count > 0 ? `✓ ${formatNumber(c.count)} ${c.unit ? (c.count === 1 ? c.unit : `${c.unit}s`) : 'action'}${c.count === 1 || c.unit ? '' : 's'}` : c.held ? '✓ Holding' : 'Not this year'
     slides.push({
       key: 'checklist',
       content: (
@@ -535,12 +663,13 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
   const canvas = useRef<HTMLCanvasElement>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     const c = document.createElement('canvas')
     canvas.current = c
-    drawWrappedCard(c, w.wallet, p, stats).then(() => setUrl(c.toDataURL('image/png')))
-  }, [w.wallet, p, stats])
+    drawWrappedCard(c, p, stats, w.solana.fairScore).then(() => setUrl(c.toDataURL('image/png')))
+  }, [w.solana.fairScore, p, stats])
 
   const text = `My ${WRAPPED_YEAR} on Solana: ${p.title}.\n\nGet your Solana Wrapped on @JustSparkIdeas`
   const filename = `solana-wrapped-${WRAPPED_YEAR}-${w.wallet.slice(0, 4)}.png`
@@ -551,6 +680,18 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
     a.download = filename
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
+  /** Puts the card on the clipboard as an image, ready to paste in a post or a chat */
+  const copy = async (blob: Blob) => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+      return true
+    } catch {
+      return false
+    }
   }
 
   const share = async () => {
@@ -565,8 +706,9 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
         await navigator.share({ files: [file], text: `${text} justspark.fun/wrapped` }).catch(() => {})
         return
       }
-      // Desktop: X can't receive an image from a link, so the card is saved to attach it
-      download(blob)
+      // Desktop: X can't receive an image from a link, so the card goes on the clipboard to paste in the post
+      // (saved instead when the browser refuses)
+      if (!(await copy(blob))) download(blob)
       window.open(`https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent('https://justspark.fun/wrapped')}`, '_blank', 'noopener')
     } finally {
       setBusy(false)
@@ -581,9 +723,19 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
       <div className="mt-6 aspect-[16/9] w-full overflow-hidden rounded-2xl border border-line bg-black">
         {url && <img src={url} alt={`Wrapped card: ${p.title}`} className="h-full w-full" />}
       </div>
-      <div className="mt-5 grid grid-cols-2 gap-2">
-        <Button onClick={share} disabled={!url || busy}>
-          Share on X
+      <Button onClick={share} disabled={!url || busy} className="mt-5 w-full">
+        Share on X
+      </Button>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <Button
+          variant="secondary"
+          disabled={!url}
+          onClick={async () => {
+            const blob = canvas.current && (await canvasBlob(canvas.current))
+            if (blob) await copy(blob)
+          }}
+        >
+          {copied ? 'Copied ✓' : 'Copy image'}
         </Button>
         <Button
           variant="secondary"
@@ -596,7 +748,7 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
           Download
         </Button>
       </div>
-      {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X saves the card first, so you can attach it to your post.</p>}
+      {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X copies the card: paste it into your post.</p>}
       <Button variant="dark" href={SPARK_APP} className="mt-5 w-full">
         Check what's new on ownership coins
         <ArrowUpRight />
@@ -611,7 +763,7 @@ function Label({ children }: { children: ReactNode }) {
   return <p className="text-xs font-medium tracking-wide text-muted uppercase">{children}</p>
 }
 
-/** App logos come from the app's own site icon */
+/** App logos: each app's site icon, served from /public/apps so they show at once */
 const APP_SITES: Record<string, string> = {
   Jupiter: 'jup.ag',
   'Jupiter Perps': 'jup.ag',
@@ -637,6 +789,17 @@ const APP_SITES: Record<string, string> = {
   MetaDAO: 'metadao.fi',
   Wormhole: 'wormhole.com',
   deBridge: 'debridge.com',
+  'Collector Crypt': 'collectorcrypt.com',
+  Phygitals: 'phygitals.com',
+  'Rip Cars': 'ripcars.io',
+}
+
+/** Loads the logos of the apps slide as soon as the data is in, so they are cached before the slide shows */
+function preloadAppLogos(apps: { name: string }[]) {
+  for (const a of apps) {
+    const site = APP_SITES[a.name]
+    if (site) new Image().src = `/apps/${site}.png`
+  }
 }
 
 function AppLogo({ name, size }: { name: string; size: number }) {
@@ -651,13 +814,21 @@ function AppLogo({ name, size }: { name: string; size: number }) {
     )
   return (
     <img
-      src={`https://www.google.com/s2/favicons?domain=${site}&sz=128`}
+      src={`/apps/${site}.png`}
       alt=""
       onError={() => setFailed(true)}
       className="shrink-0 rounded-lg bg-white object-contain p-0.5"
       style={box}
     />
   )
+}
+
+/** A collectible's picture, trying each known source in turn */
+function CardImage({ images, label }: { images: string[]; label: string }) {
+  const [tried, setTried] = useState(0)
+  const src = images[tried]
+  if (!src) return null
+  return <img src={src} alt={label} onError={() => setTried((n) => n + 1)} className="max-h-64 w-auto rounded-xl object-contain shadow-lg" />
 }
 
 /** A token's image, trying each known source in turn, then its initial */
@@ -713,12 +884,12 @@ function FirstTransaction({ tx }: { tx: NonNullable<WrappedData['solana']['first
         </div>
       )}
       <a
-        href={`https://solscan.io/tx/${tx.signature}`}
+        href={`https://orbmarkets.io/tx/${tx.signature}`}
         target="_blank"
         rel="noopener noreferrer"
         className="relative z-20 mt-6 inline-block text-sm text-muted underline underline-offset-4 hover:text-ink"
       >
-        See it on Solscan
+        See it on Orb
       </a>
     </div>
   )
@@ -726,6 +897,7 @@ function FirstTransaction({ tx }: { tx: NonNullable<WrappedData['solana']['first
 
 function Trade({ trade: t }: { trade: WrappedTrade }) {
   const up = t.pnl >= 0
+  const date = (u: number) => new Date(u * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
   return (
     <div className="mt-3">
       <div className="flex items-center gap-3">
@@ -741,9 +913,105 @@ function Trade({ trade: t }: { trade: WrappedTrade }) {
         <span className="ml-2 text-lg font-medium">{formatNumber(multiple(t.value, t.cost), 1)}x</span>
       </p>
       <p className="mt-2 text-sm text-muted">
-        Put in {formatUsd(t.cost)}, {t.open ? 'worth' : 'got back'} {formatUsd(t.value)}
-        {t.open && ' with what you still hold'}.
+        Bought for {formatUsd(t.cost)}, sold for {formatUsd(t.value)}
+        {t.from && t.to && ` · ${date(t.from) === date(t.to) ? date(t.from) : `${date(t.from)} → ${date(t.to)}`}`}
+        {t.open && '. You still hold some.'}
       </p>
+      <TradeChart trade={t} />
+    </div>
+  )
+}
+
+/** A token price, readable whatever its size: $1,234 · $12.30 · $0.0047 · $0.0000091 */
+function formatPrice(p: number) {
+  if (p >= 1000) return `$${Math.round(p).toLocaleString('en-US')}`
+  if (p >= 1) return `$${p.toFixed(2)}`
+  return `$${Number(p.toPrecision(2)).toString()}`
+}
+
+/**
+ * The token's price over the trade, with each buy (green) and sell (red) at the price it was made, the average buy
+ * and sell prices as dashed lines, and the price range on the right
+ */
+function TradeChart({ trade: t }: { trade: WrappedTrade }) {
+  const W = 320
+  const H = 150
+  const PAD = 8
+  const GUTTER = 52 // room for the price labels on the right
+  const points = t.chart
+  if (!points.length && t.fills.length < 2) return null
+  const times = [...points.map((p) => p[0]), ...t.fills.map((f) => f.t)]
+  const prices = [...points.map((p) => p[1]), ...t.fills.map((f) => f.price)].filter((p) => p > 0)
+  const [t0, t1] = [Math.min(...times), Math.max(...times)]
+  const [p0, p1] = [Math.min(...prices), Math.max(...prices)]
+  // Log scale: memecoin charts move by multiples
+  const [l0, l1] = [Math.log(p0), Math.log(p1)]
+  const right = W - GUTTER
+  const x = (u: number) => PAD + ((u - t0) / (t1 - t0 || 1)) * (right - PAD * 2)
+  const y = (p: number) => H - PAD - ((Math.log(p) - l0) / (l1 - l0 || 1)) * (H - PAD * 2)
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('')
+  // Average prices, weighted by dollars: what a token cost and what it sold for on the whole
+  const average = (side: 'buy' | 'sell') => {
+    const fills = t.fills.filter((f) => f.side === side)
+    const usd = fills.reduce((n, f) => n + f.usd, 0)
+    const tokens = fills.reduce((n, f) => n + f.usd / f.price, 0)
+    return tokens > 0 ? usd / tokens : null
+  }
+  const levels = (['buy', 'sell'] as const).flatMap((side) => {
+    const price = average(side)
+    return price == null ? [] : [{ side, price, label: side === 'buy' ? 'Avg buy' : 'Avg sell' }]
+  })
+  // Two labels too close to read apart: the lower one moves down
+  const labelY = levels.map((l) => y(l.price))
+  if (labelY.length === 2 && Math.abs(labelY[0] - labelY[1]) < 22) labelY[labelY[0] > labelY[1] ? 0 : 1] += 22 - Math.abs(labelY[0] - labelY[1])
+  return (
+    <div className="mt-4">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full overflow-visible" role="img" aria-label={`Price of ${tokenName(t)} with your buys and sells`}>
+        {line ? (
+          <path d={line} fill="none" stroke="currentColor" strokeWidth={1.5} className="text-muted" strokeLinejoin="round" />
+        ) : (
+          // No price history: the trade's own prices, joined
+          <path
+            d={t.fills.map((f, i) => `${i ? 'L' : 'M'}${x(f.t).toFixed(1)},${y(f.price).toFixed(1)}`).join('')}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1}
+            strokeDasharray="3 4"
+            className="text-muted"
+          />
+        )}
+        {levels.map((l, i) => (
+          <g key={l.side} className={l.side === 'buy' ? 'text-success' : 'text-error'}>
+            <line x1={PAD} x2={right} y1={y(l.price)} y2={y(l.price)} stroke="currentColor" strokeWidth={1} strokeDasharray="2 3" opacity={0.6} />
+            <text x={W} y={labelY[i] - 2} textAnchor="end" fill="currentColor" className="font-mono text-[9px]">
+              {l.label}
+            </text>
+            <text x={W} y={labelY[i] + 9} textAnchor="end" fill="currentColor" className="font-mono text-[10px] font-bold">
+              {formatPrice(l.price)}
+            </text>
+          </g>
+        ))}
+        {t.fills.map((f, i) => (
+          <circle
+            key={i}
+            cx={x(f.t)}
+            cy={y(f.price)}
+            r={Math.min(7, 3 + Math.sqrt(f.usd) / 4)}
+            className={f.side === 'buy' ? 'fill-success' : 'fill-error'}
+            stroke="var(--color-bg, #0a0a0a)"
+            strokeWidth={1.5}
+          />
+        ))}
+      </svg>
+      <div className="mt-1 flex gap-4 text-xs text-muted">
+        <span className="flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-success" /> Buy
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-full bg-error" /> Sell
+        </span>
+        {!points.length && <span>Dashed: your own trade prices</span>}
+      </div>
     </div>
   )
 }

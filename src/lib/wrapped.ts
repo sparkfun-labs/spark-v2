@@ -76,20 +76,43 @@ export function calendarStats(days: Record<string, number>) {
 
 export type Persona = { title: string; line: string }
 
-/** The title shown on the share card, from the most telling trait of the year */
+/**
+ * A trait of the year: `value` is how much of it the wallet showed, `bar` how much makes it the wallet's thing.
+ * The score is value / bar, so traits counted in very different units (swaps, ICOs, days) can be compared.
+ */
+type Trait = Persona & { value: number; bar: number }
+
+/**
+ * The title shown on the share card: the trait the wallet showed the most, measured against its own bar. Every
+ * trait is scored, so 5,000 swaps beat 10 decision-market trades instead of losing to whichever rule came first.
+ */
 export function persona(w: Wrapped): Persona {
   const s = w.solana
   const o = w.ownership
   const activeDays = Object.keys(s.days).length
-  const defi = s.apps.filter((a) => ['Kamino', 'Drift', 'marginfi', 'Jupiter Perps'].includes(a.name)).reduce((n, a) => n + a.count, 0)
+  const used = (...names: string[]) => s.apps.filter((a) => names.includes(a.name)).reduce((n, a) => n + a.count, 0)
+  const check = (...ids: string[]) => s.checks.filter((c) => ids.includes(c.id)).reduce((n, c) => n + c.count, 0)
+  const ticked = s.checks.filter((c) => c.count > 0 || c.held).length
 
-  if (o && o.trades >= 10) return { title: 'The Futarchist', line: 'You traded the decisions, not just the tokens.' }
-  if (o && o.icos.length >= 3) return { title: 'The Early Believer', line: 'You backed ideas before they had a chart.' }
-  if (s.pumpTokens >= 20) return { title: 'The Trencher', line: 'Fresh coins, every day. No fear.' }
-  if (s.swaps >= 300) return { title: 'The Trader', line: 'Jupiter knows you by name.' }
-  if (s.nfts >= 10) return { title: 'The Collector', line: 'Your wallet is a gallery.' }
-  if (defi >= 20) return { title: 'The Yield Farmer', line: 'Your money worked harder than you.' }
-  if (activeDays >= 150) return { title: 'The Daily Driver', line: 'Solana is your daily habit.' }
+  const traits: Trait[] = [
+    { title: 'The Futarchist', line: 'You traded the decisions, not just the tokens.', value: o?.trades ?? 0, bar: 10 },
+    { title: 'The Early Believer', line: 'You backed ideas before they had a chart.', value: o?.icos.length ?? 0, bar: 3 },
+    { title: 'The Trencher', line: 'Fresh coins, every day. No fear.', value: s.pumpTokens, bar: 20 },
+    { title: 'The Trader', line: 'Jupiter knows you by name.', value: s.swaps, bar: 300 },
+    { title: 'The Collector', line: 'Your wallet is a gallery.', value: s.nfts, bar: 10 },
+    { title: 'The Leverage Lord', line: 'Longs, shorts, and nerves of steel.', value: used('Drift', 'Jupiter Perps'), bar: 20 },
+    { title: 'The Yield Farmer', line: 'Your money worked harder than you.', value: used('Kamino', 'marginfi') + check('kamino-lend'), bar: 20 },
+    { title: 'The Liquidity Provider', line: 'Every swap through your pools paid you.', value: check('meteora-lp', 'omnipair-lp'), bar: 10 },
+    { title: 'The Staker', line: 'Your SOL never slept.', value: check('lst') + used('Native staking'), bar: 10 },
+    { title: 'The Stock Picker', line: 'Wall Street, settled on Solana.', value: check('stocks'), bar: 5 },
+    { title: 'The Miner', line: 'Hash after hash, ORE after ORE.', value: check('ore'), bar: 50 },
+    { title: 'The Daily Driver', line: 'Solana is your daily habit.', value: activeDays, bar: 150 },
+    { title: 'The Explorer', line: 'A bit of everything, everywhere on Solana.', value: ticked, bar: 7 },
+  ]
+
+  const top = traits.reduce<Trait | null>((best, t) => (t.value / t.bar >= 1 && (!best || t.value / t.bar > best.value / best.bar) ? t : best), null)
+  if (top) return { title: top.title, line: top.line }
+  // No trait cleared its bar
   if (o) return { title: 'The Owner', line: 'You own a piece of what you use.' }
   if (s.transactions > 0 && s.transactions < 40) return { title: 'The Diamond Hand', line: 'Few moves, all of them on purpose.' }
   return { title: 'The Explorer', line: 'A bit of everything, everywhere on Solana.' }
