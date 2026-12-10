@@ -57,11 +57,13 @@ const MARKERS = new Set([STONKFUN_CONFIG, CC_GACHA])
  * The wallet pays the platform's treasury for a pack; the cards come in a transaction the platform signs, and a
  * card sold back comes out of the same treasury. Treasuries and collections seen on mainnet on 2026-12-10.
  */
+const PHYGITALS_TREASURY = '62Q9eeDY3eM8A5CnprBGYMPShdBjAzdpBdr71QHsS8dS'
+const RIP_CARS_TREASURY = '8u9xv8kf1pDcPeKkxJ45xV3rFUahbWtrQHA6vNm1aP9A'
 const RIPPING = [
   { name: 'Collector Crypt', treasury: CC_GACHA, collections: ['CCryptUfeFSZ3Fgc9FLeKrhLVAP67FSqi1GuVoj9CRac'], authorities: [] as string[] },
-  { name: 'Phygitals', treasury: '62Q9eeDY3eM8A5CnprBGYMPShdBjAzdpBdr71QHsS8dS', collections: ['phygZDQZJZVHvJGYPGoKPYUtXw7mstSYtTtcuh8LJcC'], authorities: [] as string[] },
+  { name: 'Phygitals', treasury: PHYGITALS_TREASURY, collections: ['phygZDQZJZVHvJGYPGoKPYUtXw7mstSYtTtcuh8LJcC'], authorities: [] as string[] },
   // Rip Cars' update authority signs every collection it vaults (Hot Wheels, Bricks...)
-  { name: 'Rip Cars', treasury: '8u9xv8kf1pDcPeKkxJ45xV3rFUahbWtrQHA6vNm1aP9A', collections: [] as string[], authorities: ['NgweKrMaBRhvjJLF7kMtnegdPkTmWRZEFBPNq7YTGs3'] },
+  { name: 'Rip Cars', treasury: RIP_CARS_TREASURY, collections: [] as string[], authorities: ['NgweKrMaBRhvjJLF7kMtnegdPkTmWRZEFBPNq7YTGs3'] },
 ]
 const TREASURIES = new Set(RIPPING.map((r) => r.treasury))
 
@@ -1044,6 +1046,12 @@ const HYLO = ['HYEXCHtHkBagdStcJCp3xbbb9B7sdMdWXFNj6mdsG4hn', 'HysTabVUfmQBFcmzu
 /** hyUSD, xSOL, sHYUSD */
 const HYLO_MINTS = ['5YMkXAYccHSGnHn9nob9xEvv6Pvka9DZWH7nTbotTu9E', '4sWNB8zGWHkh6UnmwiEtzNxL4XrN7uK9tosbESbJFfVs', 'HnnGv3HrSqjRpgdFmx7vQGjntNEoex1SU4e9Lxcxuihz']
 
+/** A pack bought: the wallet signed a payment into one of these ripping treasuries (a sale back is paid out of it) */
+const boughtPack =
+  (...treasuries: string[]) =>
+  (tx: Tx) =>
+    tx.signer && treasuries.some((t) => tx.toTreasury.has(t) && !tx.fromTreasury.has(t))
+
 /** The Wrapped checklist: things a Solana user may have done this year */
 const CHECKS: Check[] = [
   { id: 'metadao', label: 'MetaDAO investor', match: (tx) => tx.signer && tx.funded },
@@ -1058,7 +1066,8 @@ const CHECKS: Check[] = [
     },
     mints: [DINO],
   },
-  { id: 'cc-pack', label: 'Opened a Collector Crypt pack', match: (tx) => tx.signer && tx.toTreasury.has(CC_GACHA) && solChange(tx) <= 0 },
+  { id: 'pokemon-gacha', label: 'Ripped a Pokémon pack (Collector Crypt, Phygitals)', match: boughtPack(CC_GACHA, PHYGITALS_TREASURY) },
+  { id: 'ripcars-gacha', label: 'Ripped a Rip Cars or Lego pack', match: boughtPack(RIP_CARS_TREASURY) },
   { id: 'pump', label: 'Pump coin trader', match: () => false },
   { id: 'meteora-lp', label: 'Meteora LP', match: (tx) => METEORA.some((p) => tx.lp.has(p)) },
   { id: 'kamino-lend', label: 'Kamino lender', match: touches(...KAMINO_LEND) },
@@ -1313,6 +1322,9 @@ async function readOwnership(key: string, wallet: string): Promise<Wrapped['owne
 
 /* ---------- Handler ---------- */
 
+/** A ripping item of the checklist: packs bought on these platforms, and whether their cards are still held */
+const packs = (platforms: WrappedRip[]) => ({ count: platforms.reduce((n, r) => n + r.packs, 0), unit: 'pack', held: platforms.some((r) => r.cards > 0) })
+
 /** Adds the price chart to the best and worst trades, when a CoinGecko key is set */
 async function withCharts<T extends { best: Chartable | null; worst: Chartable | null }>(key: string | undefined, trades: T) {
   const chart = async (t: Chartable | null) => (t ? { ...t, chart: key ? await priceChart(key, t.mint, t.from, t.to).catch(() => []) : [] } : null)
@@ -1393,6 +1405,10 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
         swissborg: { count: swissborg, unit: 'deposit' },
         // 01Resolved counts every ICO the wallet joined, beyond the transactions read
         metadao: { count: ownership?.icos.length ?? 0, unit: 'ICO', held: !!ownership?.holdings.length },
+        // Packs counted one by one (several bought in a minute are still several packs); cards kept from a
+        // platform tick its item even when the packs were bought before the year
+        'pokemon-gacha': packs(rip.platforms.filter((r) => r.platform !== 'Rip Cars')),
+        'ripcars-gacha': packs(rip.platforms.filter((r) => r.platform === 'Rip Cars')),
       }),
     },
     ownership,
@@ -1432,7 +1448,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v11/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v12/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {

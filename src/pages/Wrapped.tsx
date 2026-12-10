@@ -859,21 +859,48 @@ function Trade({ trade: t }: { trade: WrappedTrade }) {
   )
 }
 
-/** The token's price over the trade, with each buy (green) and sell (red) at the price it was made */
+/** A token price, readable whatever its size: $1,234 · $12.30 · $0.0047 · $0.0000091 */
+function formatPrice(p: number) {
+  if (p >= 1000) return `$${Math.round(p).toLocaleString('en-US')}`
+  if (p >= 1) return `$${p.toFixed(2)}`
+  return `$${Number(p.toPrecision(2)).toString()}`
+}
+
+/**
+ * The token's price over the trade, with each buy (green) and sell (red) at the price it was made, the average buy
+ * and sell prices as dashed lines, and the price range on the right
+ */
 function TradeChart({ trade: t }: { trade: WrappedTrade }) {
   const W = 320
-  const H = 140
+  const H = 150
   const PAD = 8
+  const GUTTER = 52 // room for the price labels on the right
   const points = t.chart
   if (!points.length && t.fills.length < 2) return null
   const times = [...points.map((p) => p[0]), ...t.fills.map((f) => f.t)]
   const prices = [...points.map((p) => p[1]), ...t.fills.map((f) => f.price)].filter((p) => p > 0)
   const [t0, t1] = [Math.min(...times), Math.max(...times)]
+  const [p0, p1] = [Math.min(...prices), Math.max(...prices)]
   // Log scale: memecoin charts move by multiples
-  const [l0, l1] = [Math.log(Math.min(...prices)), Math.log(Math.max(...prices))]
-  const x = (u: number) => PAD + ((u - t0) / (t1 - t0 || 1)) * (W - PAD * 2)
+  const [l0, l1] = [Math.log(p0), Math.log(p1)]
+  const right = W - GUTTER
+  const x = (u: number) => PAD + ((u - t0) / (t1 - t0 || 1)) * (right - PAD * 2)
   const y = (p: number) => H - PAD - ((Math.log(p) - l0) / (l1 - l0 || 1)) * (H - PAD * 2)
   const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('')
+  // Average prices, weighted by dollars: what a token cost and what it sold for on the whole
+  const average = (side: 'buy' | 'sell') => {
+    const fills = t.fills.filter((f) => f.side === side)
+    const usd = fills.reduce((n, f) => n + f.usd, 0)
+    const tokens = fills.reduce((n, f) => n + f.usd / f.price, 0)
+    return tokens > 0 ? usd / tokens : null
+  }
+  const levels = (['buy', 'sell'] as const).flatMap((side) => {
+    const price = average(side)
+    return price == null ? [] : [{ side, price, label: side === 'buy' ? 'Avg buy' : 'Avg sell' }]
+  })
+  // Two labels too close to read apart: the lower one moves down
+  const labelY = levels.map((l) => y(l.price))
+  if (labelY.length === 2 && Math.abs(labelY[0] - labelY[1]) < 22) labelY[labelY[0] > labelY[1] ? 0 : 1] += 22 - Math.abs(labelY[0] - labelY[1])
   return (
     <div className="mt-4">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full overflow-visible" role="img" aria-label={`Price of ${tokenName(t)} with your buys and sells`}>
@@ -890,6 +917,17 @@ function TradeChart({ trade: t }: { trade: WrappedTrade }) {
             className="text-muted"
           />
         )}
+        {levels.map((l, i) => (
+          <g key={l.side} className={l.side === 'buy' ? 'text-success' : 'text-error'}>
+            <line x1={PAD} x2={right} y1={y(l.price)} y2={y(l.price)} stroke="currentColor" strokeWidth={1} strokeDasharray="2 3" opacity={0.6} />
+            <text x={W} y={labelY[i] - 2} textAnchor="end" fill="currentColor" className="font-mono text-[9px]">
+              {l.label}
+            </text>
+            <text x={W} y={labelY[i] + 9} textAnchor="end" fill="currentColor" className="font-mono text-[10px] font-bold">
+              {formatPrice(l.price)}
+            </text>
+          </g>
+        ))}
         {t.fills.map((f, i) => (
           <circle
             key={i}
