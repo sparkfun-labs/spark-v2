@@ -107,7 +107,8 @@ function Story({ wallet }: { wallet: string }) {
     let live = true
     fetchWrapped(wallet)
       .then((d) => {
-        preloadAppLogos(d.solana.apps)
+        preloadAppLogos([...d.solana.apps, ...d.solana.ripping.map((r) => ({ name: r.platform }))])
+        for (const src of d.solana.hit?.images.slice(0, 1) ?? []) new Image().src = src
         if (live) setData(d)
       })
       .catch((e: Error) => live && setError(e.message))
@@ -462,8 +463,11 @@ function buildSlides(w: WrappedData): Slide[] {
           <div className="mt-6 flex flex-col gap-3">
             {s.ripping.map((r) => (
               <div key={r.platform} className="rounded-2xl border border-line bg-surface px-4 py-3">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-lg font-bold">{r.platform}</span>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2.5">
+                    <AppLogo name={r.platform} size={26} />
+                    <span className="text-lg font-bold">{r.platform}</span>
+                  </span>
                   <span className="font-mono text-sm text-muted">
                     {formatNumber(r.packs)} {r.packs === 1 ? 'pack' : 'packs'}
                   </span>
@@ -490,6 +494,30 @@ function buildSlides(w: WrappedData): Slide[] {
               <span className="font-bold text-ink">{formatNumber(cards)}</span> {cards === 1 ? 'card' : 'cards'} still in your vault.
             </p>
           )}
+        </div>
+      ),
+    })
+  }
+
+  if (s.hit) {
+    const h = s.hit
+    slides.push({
+      key: 'hit',
+      content: (
+        <div>
+          <Label>Your biggest hit</Label>
+          <div className="mt-5 flex justify-center">
+            <CardImage images={h.images} label={h.name} />
+          </div>
+          <p className="mt-5 text-2xl leading-tight font-bold text-balance">{h.name}</p>
+          <p className="mt-2 flex items-center gap-2 text-sm text-muted">
+            <AppLogo name={h.platform} size={18} />
+            Pulled on {h.platform}
+          </p>
+          <p className="mt-4 text-4xl leading-none font-bold">
+            <span className="text-brand-gradient">{formatUsd(h.value)}</span>
+          </p>
+          <p className="mt-2 text-sm text-muted">{h.how === 'sold' ? `What ${h.platform} paid to buy it back.` : `Its insured value on ${h.platform}.`}</p>
         </div>
       ),
     })
@@ -698,6 +726,9 @@ const APP_SITES: Record<string, string> = {
   MetaDAO: 'metadao.fi',
   Wormhole: 'wormhole.com',
   deBridge: 'debridge.com',
+  'Collector Crypt': 'collectorcrypt.com',
+  Phygitals: 'phygitals.com',
+  'Rip Cars': 'ripcars.io',
 }
 
 /** Loads the logos of the apps slide as soon as the data is in, so they are cached before the slide shows */
@@ -727,6 +758,14 @@ function AppLogo({ name, size }: { name: string; size: number }) {
       style={box}
     />
   )
+}
+
+/** A collectible's picture, trying each known source in turn */
+function CardImage({ images, label }: { images: string[]; label: string }) {
+  const [tried, setTried] = useState(0)
+  const src = images[tried]
+  if (!src) return null
+  return <img src={src} alt={label} onError={() => setTried((n) => n + 1)} className="max-h-64 w-auto rounded-xl object-contain shadow-lg" />
 }
 
 /** A token's image, trying each known source in turn, then its initial */

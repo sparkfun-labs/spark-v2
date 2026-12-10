@@ -226,6 +226,8 @@ export type WrappedRip = {
   recovered: number
   cards: number
 }
+/** The best card pulled from a pack: worth what the platform paid to buy it back, or its insured value if kept */
+export type WrappedHit = { platform: string; name: string; images: string[]; value: number; how: 'sold' | 'insured' }
 export type WrappedIco = {
   symbol: string
   name: string
@@ -259,6 +261,7 @@ export type Wrapped = {
     /** Collectibles held today, spam left out (see readCollectibles); NFTs received this year when that read fails */
     nfts: number
     ripping: WrappedRip[]
+    hit: WrappedHit | null
     /** The first transaction the wallet signed this year */
     firstTx: { signature: string; blockTime: number; apps: string[]; moves: WrappedMove[] } | null
     /**
@@ -382,6 +385,8 @@ type Tx = {
   /** Ripping treasuries (see RIPPING) whose token balance went up, and down */
   toTreasury: Set<string>
   fromTreasury: Set<string>
+  /** Every account of a transaction paid out of a ripping treasury: the card sold back is one of them */
+  accounts?: string[]
 }
 
 function parse(tx: FullTransaction, wallet: string): Tx | null {
@@ -466,6 +471,7 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
     paid,
     toTreasury,
     fromTreasury,
+    ...(fromTreasury.size && { accounts: keys }),
   }
 }
 
@@ -871,7 +877,11 @@ type OwnedAsset = {
   compression?: { compressed?: boolean }
   grouping?: { group_key: string; group_value: string }[]
   authorities?: { address: string }[]
-  content?: { metadata?: { name?: string } }
+  content?: {
+    metadata?: { name?: string; attributes?: { trait_type?: string; value?: unknown }[] }
+    links?: { image?: string }
+    files?: { cdn_uri?: string; uri?: string }[]
+  }
 }
 
 /** Interfaces of one-of-one collectibles (fungible assets and editions of a token are left out) */
@@ -895,9 +905,25 @@ async function readCollectibles(url: string, wallet: string) {
   )
 }
 
-/** Packs bought, cards sold back and cards still held, on each ripping platform */
-function ripping(txs: Tx[], collectibles: OwnedAsset[] | null, solPrice: SolPrice | null): WrappedRip[] {
-  return RIPPING.map((r) => {
+type Platform = (typeof RIPPING)[number]
+
+const isFrom = (r: Platform, a: OwnedAsset) =>
+  !!a.grouping?.some((g) => g.group_key === 'collection' && r.collections.includes(g.group_value)) ||
+  !!a.authorities?.some((au) => r.authorities.includes(au.address))
+
+const assetImage = (a: OwnedAsset) => [a.content?.files?.[0]?.cdn_uri, a.content?.links?.image, a.content?.files?.[0]?.uri].filter((u): u is string => !!u && /^https:\/\//.test(u))
+
+/** Cards sold back looked up to find the biggest hit, the best paid first */
+const MAX_SOLD_LOOKUPS = 4
+
+/**
+ * Packs bought, cards sold back and cards still held on each ripping platform, the most spent on first, and the
+ * year's biggest hit: the card worth the most, valued by what the platform paid to buy it back or, for a
+ * Collector Crypt card still held, its insured value. Rip Cars and Phygitals cards still held carry no value on chain.
+ */
+async function ripping(url: string, txs: Tx[], collectibles: OwnedAsset[] | null, solPrice: SolPrice | null) {
+  const sold: { platform: Platform; dollars: number; accounts: string[] }[] = []
+  const platforms = RIPPING.map((r) => {
     let packs = 0
     let spent = 0
     let soldBack = 0
@@ -911,15 +937,35 @@ function ripping(txs: Tx[], collectibles: OwnedAsset[] | null, solPrice: SolPric
       } else if (tx.fromTreasury.has(r.treasury) && dollars > 0) {
         soldBack++
         recovered += dollars
+        if (tx.accounts) sold.push({ platform: r, dollars, accounts: tx.accounts })
       }
     }
-    const cards = (collectibles ?? []).filter(
-      (a) =>
-        a.grouping?.some((g) => g.group_key === 'collection' && r.collections.includes(g.group_value)) ||
-        a.authorities?.some((au) => r.authorities.includes(au.address)),
-    ).length
+    const cards = (collectibles ?? []).filter((a) => isFrom(r, a)).length
     return { platform: r.name, packs, spent, soldBack, recovered, cards }
-  }).filter((r) => r.packs || r.soldBack || r.cards)
+  })
+    .filter((r) => r.packs || r.soldBack || r.cards)
+    .sort((a, b) => b.spent - a.spent || b.cards - a.cards)
+
+  const hits: WrappedHit[] = []
+  for (const r of RIPPING) {
+    for (const a of collectibles ?? []) {
+      if (!isFrom(r, a)) continue
+      const insured = Number(a.content?.metadata?.attributes?.find((t) => t.trait_type === 'Insured Value')?.value)
+      if (insured > 0) hits.push({ platform: r.name, name: a.content?.metadata?.name?.trim() || 'A card', images: assetImage(a), value: insured, how: 'insured' })
+    }
+  }
+  const best = sold.sort((a, b) => b.dollars - a.dollars).slice(0, MAX_SOLD_LOOKUPS)
+  if (best.length) {
+    const ids = [...new Set(best.flatMap((b) => b.accounts))]
+    const assets = await rpc<(OwnedAsset | null)[]>(url, 'getAssetBatch', { ids }).catch((): (OwnedAsset | null)[] => [])
+    const byId = new Map(assets.filter((a): a is OwnedAsset => !!a).map((a) => [a.id, a]))
+    for (const b of best) {
+      const card = b.accounts.map((k) => byId.get(k)).find((a) => a && isFrom(b.platform, a))
+      if (card) hits.push({ platform: b.platform.name, name: card.content?.metadata?.name?.trim() || 'A card', images: assetImage(card), value: b.dollars, how: 'sold' })
+    }
+  }
+  const hit = hits.reduce<WrappedHit | null>((h, c) => (!h || c.value > h.value ? c : h), null)
+  return { platforms, hit }
 }
 
 type Check = { id: string; label: string; match: (tx: Tx) => boolean; mints?: string[] }
@@ -1277,10 +1323,11 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
   const solNow = solToday ?? (solHistory?.size ? [...solHistory.values()].at(-1)! : null)
   const solPrice: SolPrice | null = solNow ? (t) => solHistory?.get(day(t)) ?? solNow : null
 
-  const [trades, stocks, swissborg] = await Promise.all([
+  const [trades, stocks, swissborg, rip] = await Promise.all([
     held && solPrice ? withCharts(env.COINGECKO_API_KEY, bestAndWorst(read.txs, held, solPrice)).catch(() => null) : null,
     tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
     swissborgDeposits(url, read.txs).catch(() => 0),
+    ripping(url, read.txs, collectibles, solPrice).catch(() => ({ platforms: [], hit: null })),
   ])
 
   const info = await describe(
@@ -1306,7 +1353,8 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
       complete: read.complete,
       ...summary,
       nfts: collectibles?.length ?? summary.nfts,
-      ripping: ripping(read.txs, collectibles, solPrice),
+      ripping: rip.platforms,
+      hit: rip.hit,
       tokens: topMints
         .map(([mint, count]) => named({ mint, count }))
         .filter((t) => !t.symbol || !BORING_SYMBOL.test(t.symbol))
@@ -1365,7 +1413,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v9/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v10/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
