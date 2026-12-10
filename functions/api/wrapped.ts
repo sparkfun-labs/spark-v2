@@ -127,8 +127,11 @@ const FUND = 'dabc6fdd9871ae07' // sha256("global:fund")[0..8]
  */
 const SWISSBORG_HOT = 'DMe3ddj7awSR3LFC64rjmCPexsrSv33QAxFoJux4vGH3'
 const SWISSBORG_SWEEPER = 'EbsUZEFAU23Z2SgAymFtU2hADLiyNLzaPLKiJfvpKnE7'
-/** Addresses paid by the wallet that are looked at a second time, the most paid first */
-const MAX_RECIPIENTS = 12
+/** Addresses paid by the wallet that are looked at a second time, the most paid first, and how many at once */
+const MAX_RECIPIENTS = 120
+const SWEEP_CONCURRENCY = 30
+/** Transactions read after the wallet's first payment to an address, looking for SwissBorg's sweep (address-poisoning dust often lands in between) */
+const SWEEP_WINDOW = 10
 
 /** A transaction calling only these is a plain transfer, not an app */
 const PLAIN_PROGRAMS = new Set([
@@ -1107,26 +1110,42 @@ async function tokenizedStocks(txs: Tx[], held: Held | null, jupiter: JupiterLoo
   }
 }
 
-/** Transfers to SwissBorg: the addresses the wallet paid most, kept when SwissBorg swept them to its hot wallet */
+/**
+ * Transfers to SwissBorg. SwissBorg sweeps a deposit address to its hot wallet right after funds land, so for each
+ * address the wallet paid, the few transactions that follow the first payment are read: a sweep among them makes
+ * it a SwissBorg deposit address. The most paid addresses are looked at first, up to MAX_RECIPIENTS.
+ */
 async function swissborgDeposits(url: string, txs: Tx[]) {
-  const paid = new Map<string, number>()
-  for (const tx of txs) for (const to of tx.paid) paid.set(to, (paid.get(to) ?? 0) + 1)
-  const candidates = [...paid].sort((a, b) => b[1] - a[1]).slice(0, MAX_RECIPIENTS)
-  const swept = await Promise.all(
-    candidates.map(async ([address]) => {
-      if (address === SWISSBORG_HOT) return true
-      const res = await rpc<Page<FullTransaction>>(url, 'getTransactionsForAddress', [
-        address,
-        { transactionDetails: 'full', encoding: 'json', maxSupportedTransactionVersion: 0, sortOrder: 'desc', limit: 10 },
-      ]).catch(() => null)
-      return !!res?.data.some((tx) => {
-        const m = tx.transaction.message
-        const signers = m.accountKeys.slice(0, m.header.numRequiredSignatures)
-        return signers.includes(address) && (signers.includes(SWISSBORG_SWEEPER) || m.accountKeys.includes(SWISSBORG_HOT))
-      })
-    }),
-  )
-  return candidates.reduce((n, [, count], i) => n + (swept[i] ? count : 0), 0)
+  const paid = new Map<string, { count: number; first: number }>()
+  for (const tx of txs) {
+    for (const to of tx.paid) {
+      const p = paid.get(to)
+      paid.set(to, { count: (p?.count ?? 0) + 1, first: p?.first ?? tx.blockTime })
+    }
+  }
+  const candidates = [...paid].sort((a, b) => b[1].count - a[1].count || b[1].first - a[1].first).slice(0, MAX_RECIPIENTS)
+  const isSwept = async ([address, { first }]: (typeof candidates)[number]) => {
+    if (address === SWISSBORG_HOT) return true
+    const res = await rpc<Page<FullTransaction>>(url, 'getTransactionsForAddress', [
+      address,
+      {
+        transactionDetails: 'full',
+        encoding: 'json',
+        maxSupportedTransactionVersion: 0,
+        sortOrder: 'asc',
+        limit: SWEEP_WINDOW,
+        filters: { blockTime: { gte: first } },
+      },
+    ]).catch(() => null)
+    return !!res?.data.some((tx) => {
+      const m = tx.transaction.message
+      const signers = m.accountKeys.slice(0, m.header.numRequiredSignatures)
+      return signers.includes(address) && (signers.includes(SWISSBORG_SWEEPER) || m.accountKeys.includes(SWISSBORG_HOT))
+    })
+  }
+  const swept: boolean[] = []
+  for (let i = 0; i < candidates.length; i += SWEEP_CONCURRENCY) swept.push(...(await Promise.all(candidates.slice(i, i + SWEEP_CONCURRENCY).map(isSwept))))
+  return candidates.reduce((n, [, p], i) => n + (swept[i] ? p.count : 0), 0)
 }
 
 type Asset = {
@@ -1413,7 +1432,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v10/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v11/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
