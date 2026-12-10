@@ -229,8 +229,7 @@ function Slides({ data }: { data: WrappedData }) {
           {slides[index].content}
         </div>
 
-        <div className="relative z-10 flex items-center justify-between px-5 pb-4 text-xs text-muted">
-          <span className="font-mono">{shortAddress(data.wallet)}</span>
+        <div className="relative z-10 flex items-center justify-end px-5 pb-4 text-xs text-muted">
           <span>
             {index + 1} / {slides.length}
           </span>
@@ -541,20 +540,9 @@ function buildSlides(w: WrappedData): Slide[] {
               <span className="rounded-full border border-brand/40 bg-brand/10 px-3 py-1 text-sm font-bold text-brand capitalize">{f.tier}</span>
             </p>
           )}
-          <p className="mt-4 text-muted">Your reputation on Solana, by FairScale.</p>
-          {f.highlights.length > 0 && (
-            <div className="mt-6 flex flex-col gap-2">
-              {f.highlights.map((h) => (
-                <div key={h.label} className="flex items-baseline justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
-                  <span>
-                    <span className="block font-bold">{h.label}</span>
-                    <span className="text-sm text-muted">{h.raw}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-sm font-bold text-brand">Top {formatNumber(h.top, 1)}%</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <p className="mt-6 text-muted text-pretty">
+            FairScale scores how trustworthy a wallet is on Solana, from how it holds, trades, earns and shows up over time.
+          </p>
           <a
             href="https://fairscale.xyz"
             target="_blank"
