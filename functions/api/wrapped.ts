@@ -6,9 +6,10 @@
  * - Helius getTransactionsForAddress: every transaction of the year as signatures (activity calendar), then
  *   transactions in full from both ends of the year (fees, apps, tokens, first move, trades, protocols touched).
  *   Both reads are capped so one wallet costs a bounded number of Helius calls; the answer says when a cap was reached.
- * - Helius getTokenAccountsByOwner and Jupiter's price API: what the wallet holds today and its value, to finish the
- *   math on positions still open (best and worst trade). The daily SOL price (CoinGecko, or Kraken when CoinGecko
- *   doesn't answer) values each trade's SOL at the price of its day.
+ * - Helius getTokenAccountsByOwner: what the wallet holds today. The daily SOL price (CoinGecko, or Kraken when
+ *   CoinGecko doesn't answer) values each trade's SOL at the price of its day (best and worst trade).
+ * - CoinGecko's on-chain API (secret COINGECKO_API_KEY, optional): the price chart of the best and worst trades.
+ * - Helius DAS getAssetsByOwner: collectibles held today, and the cards from ripping platforms.
  * - Jupiter's token list (tag "stocks"): tokenized stocks the wallet bought (xStocks, Sunrise/Backpack, Ondo).
  * - A second look at the addresses the wallet sent funds to: SwissBorg sweeps its deposit addresses to its hot wallet.
  * - 01Resolved wallet analytics (secret RESOLVED_API_KEY, optional): ICOs joined, decision-market trading and
@@ -20,6 +21,8 @@
 interface Env {
   HELIUS_RPC_URL: string
   RESOLVED_API_KEY?: string
+  /** CoinGecko API key (demo or pro, optional): the price chart of the best and worst trades */
+  COINGECKO_API_KEY?: string
   ALLOWED_ORIGINS?: string
 }
 
@@ -48,6 +51,19 @@ const QUOTE_MINTS = new Set([USDC, USDT, SOL_MINT])
 const STONKFUN_CONFIG = '6BwHHDg3u1854jC8PDLXvR4spTcLNaoBxLJNGC4nTESt' // StonkFun's Raydium LaunchLab platform config
 const CC_GACHA = 'GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3' // Collector Crypt's pack sales wallet
 const MARKERS = new Set([STONKFUN_CONFIG, CC_GACHA])
+
+/**
+ * Ripping: platforms selling packs of vaulted collectibles (graded cards, toy cars, Lego) as Metaplex Core assets.
+ * The wallet pays the platform's treasury for a pack; the cards come in a transaction the platform signs, and a
+ * card sold back comes out of the same treasury. Treasuries and collections seen on mainnet on 2026-12-10.
+ */
+const RIPPING = [
+  { name: 'Collector Crypt', treasury: CC_GACHA, collections: ['CCryptUfeFSZ3Fgc9FLeKrhLVAP67FSqi1GuVoj9CRac'], authorities: [] as string[] },
+  { name: 'Phygitals', treasury: '62Q9eeDY3eM8A5CnprBGYMPShdBjAzdpBdr71QHsS8dS', collections: ['phygZDQZJZVHvJGYPGoKPYUtXw7mstSYtTtcuh8LJcC'], authorities: [] as string[] },
+  // Rip Cars' update authority signs every collection it vaults (Hot Wheels, Bricks...)
+  { name: 'Rip Cars', treasury: '8u9xv8kf1pDcPeKkxJ45xV3rFUahbWtrQHA6vNm1aP9A', collections: [] as string[], authorities: ['NgweKrMaBRhvjJLF7kMtnegdPkTmWRZEFBPNq7YTGs3'] },
+]
+const TREASURIES = new Set(RIPPING.map((r) => r.treasury))
 
 /** Programs worth naming. Infrastructure (compute budget, token, system, memo) is not an app. */
 const APPS: Record<string, string> = {
@@ -171,26 +187,44 @@ export type WrappedMove = {
   images: string[]
   amount: number
 }
+/** A buy or a sell of a trade, for the chart: when, which way, the dollars and the price paid per token */
+export type WrappedFill = { t: number; side: 'buy' | 'sell'; usd: number; price: number }
 export type WrappedTrade = {
   mint: string
   symbol?: string
   name?: string
   images: string[]
-  /** Dollars put in, and what came back plus what is still held at today's price */
+  /** What the tokens that were sold had cost, what selling them brought back, and the difference: realized PnL */
   cost: number
   value: number
   pnl: number
+  /** Part of the bag is still held: it is not in the PnL */
   open: boolean
+  /** First buy and last sell, Unix seconds */
+  from: number
+  to: number
+  fills: WrappedFill[]
+  /** The token's price over the trade, [Unix seconds, dollars], from CoinGecko; empty when it could not be read */
+  chart: [number, number][]
 }
 export type WrappedCheck = {
   id: string
   label: string
-  /** Transactions that matched; 0 when the wallet never did it in the transactions read */
+  /** Actions that matched (see actionCounter); 0 when the wallet never did it in the transactions read */
   count: number
   /** What `count` counts, singular, when it is not transactions (e.g. "coin", "ICO") */
   unit?: string
   /** The wallet holds the protocol's token today, whatever it did this year */
   held: boolean
+}
+/** A ripping platform (see RIPPING): packs bought this year, cards sold back to it, and its cards held today */
+export type WrappedRip = {
+  platform: string
+  packs: number
+  spent: number
+  soldBack: number
+  recovered: number
+  cards: number
 }
 export type WrappedIco = {
   symbol: string
@@ -217,18 +251,20 @@ export type Wrapped = {
     complete: boolean
     feesSol: number
     swaps: number
-    apps: { name: string; count: number }[]
+    /** Top apps by actions (`count`): transactions sent together for one click count once. `tx` is the raw count. */
+    apps: { name: string; count: number; tx: number }[]
     tokens: WrappedToken[]
     tokensTouched: number
     pumpTokens: number
+    /** Collectibles held today, spam left out (see readCollectibles); NFTs received this year when that read fails */
     nfts: number
+    ripping: WrappedRip[]
     /** The first transaction the wallet signed this year */
     firstTx: { signature: string; blockTime: number; apps: string[]; moves: WrappedMove[] } | null
     /**
-     * Positions opened this year, priced from what went in and out of the wallet in SOL and dollars plus what is still
-     * held at today's price. SOL is valued at the price of the trade's day (`daily`), or at today's price when the
-     * history could not be read (`today`). Only positions whose every move was seen are scored. Null when prices or
-     * balances could not be read.
+     * Tokens bought then sold this year, scored by realized PnL: what the sold tokens brought back minus what they
+     * cost. SOL is valued at the price of the trade's day (`daily`), or at today's price when the history could not
+     * be read (`today`). Null when balances or prices could not be read.
      */
     trades: { best: WrappedTrade | null; worst: WrappedTrade | null; positions: number; solPricing: 'daily' | 'today' } | null
     /** Protocols from the Wrapped checklist and how many transactions touched each */
@@ -343,6 +379,9 @@ type Tx = {
   funded: boolean
   /** A plain transfer the wallet signed: the addresses it paid in SOL or tokens */
   paid: Set<string>
+  /** Ripping treasuries (see RIPPING) whose token balance went up, and down */
+  toTreasury: Set<string>
+  fromTreasury: Set<string>
 }
 
 function parse(tx: FullTransaction, wallet: string): Tx | null {
@@ -400,6 +439,17 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
     }
   }
 
+  const toTreasury = new Set<string>()
+  const fromTreasury = new Set<string>()
+  const treasuryPre = new Map<string, bigint>()
+  for (const b of meta.preTokenBalances ?? []) if (b.owner && TREASURIES.has(b.owner)) treasuryPre.set(`${b.owner}|${b.mint}`, BigInt(b.uiTokenAmount.amount))
+  for (const b of meta.postTokenBalances ?? []) {
+    if (!b.owner || !TREASURIES.has(b.owner)) continue
+    const d = BigInt(b.uiTokenAmount.amount) - (treasuryPre.get(`${b.owner}|${b.mint}`) ?? 0n)
+    if (d > 0n) toTreasury.add(b.owner)
+    if (d < 0n) fromTreasury.add(b.owner)
+  }
+
   return {
     signature: tx.transaction.signatures[0],
     blockTime: tx.blockTime,
@@ -414,6 +464,8 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
     lp,
     funded,
     paid,
+    toTreasury,
+    fromTreasury,
   }
 }
 
@@ -516,11 +568,47 @@ function appsUsed(tx: Tx) {
   return direct.size ? direct : appsIn(tx.all)
 }
 
+/** One token went out and another came in (SOL counted, its rent and fee dust left out): a swap */
+function isSwap(tx: Tx) {
+  let up = 0
+  let down = 0
+  for (const [mint, m] of tx.tokens) if (mint !== SOL_MINT) delta(m) > 0n ? up++ : down++
+  const sol = solChange(tx)
+  if (sol > 0.003) up++
+  if (sol < -0.003) down++
+  return up === 1 && down === 1
+}
+
+/** Transactions of one action that land this close together, in seconds, count once */
+const ACTION_GAP = 60
+
+/**
+ * Counts actions rather than transactions: one click in an app can send several transactions (a Meteora rebalance
+ * sends up to 6). Back-to-back transactions of the same kind, less than ACTION_GAP apart, count as one action;
+ * swaps always count one by one, so a trader's quick swaps stay separate. `txs` must be sorted by time.
+ */
+function actionCounter() {
+  const last = new Map<string, { at: number; swap: boolean }>()
+  const counts = new Map<string, { actions: number; tx: number }>()
+  return {
+    add(key: string, tx: Tx) {
+      const swap = isSwap(tx)
+      const prev = last.get(key)
+      const c = counts.get(key) ?? { actions: 0, tx: 0 }
+      c.tx++
+      if (swap || !prev || prev.swap || tx.blockTime - prev.at > ACTION_GAP) c.actions++
+      counts.set(key, c)
+      last.set(key, { at: tx.blockTime, swap })
+    },
+    counts,
+  }
+}
+
 /** Fees, apps, swaps and tokens over the transactions read */
 function summarise(txs: Tx[]) {
   let feesLamports = 0
   let swaps = 0
-  const apps = new Map<string, number>()
+  const apps = actionCounter()
   const tokens = new Map<string, number>()
   const nfts = new Set<string>()
   const pump = new Set<string>()
@@ -529,7 +617,7 @@ function summarise(txs: Tx[]) {
     feesLamports += tx.fee
     if (tx.failed) continue
     const used = appsUsed(tx)
-    for (const app of used) apps.set(app, (apps.get(app) ?? 0) + 1)
+    for (const app of used) apps.add(app, tx)
     if ([...used].some((a) => SWAP_APPS.has(a))) swaps++
 
     const viaPump = tx.all.has(PUMP_FUN) || tx.all.has(PUMP_SWAP)
@@ -548,8 +636,8 @@ function summarise(txs: Tx[]) {
   return {
     feesSol: feesLamports / 1e9,
     swaps,
-    apps: [...apps]
-      .map(([name, count]) => ({ name, count }))
+    apps: [...apps.counts]
+      .map(([name, c]) => ({ name, count: c.actions, tx: c.tx }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 5),
     topMints: fungible
@@ -577,16 +665,14 @@ function firstTransaction(txs: Tx[]) {
 }
 
 type Position = {
+  opened: boolean
+  /** Dollars and base units of each buy and sell */
   cost: number
   proceeds: number
-  opened: boolean
-  buys: number
-  /** Base units bought and sold in trades, and moved any other way (transfers, airdrops, deposits into pools) */
   bought: bigint
   sold: bigint
-  other: bigint
-  /** The wallet's balance change over every transaction read */
-  net: bigint
+  decimals: number
+  fills: WrappedFill[]
 }
 
 /** SOL's dollar price by UTC day, falling back to today's price */
@@ -600,27 +686,26 @@ function positions(txs: Tx[], solPrice: SolPrice) {
   const book = new Map<string, Position>()
   for (const tx of txs) {
     if (tx.failed) continue
-    for (const [mint, m] of tx.tokens) {
-      if (QUOTE_MINTS.has(mint) || m.decimals === 0) continue
-      // Only positions opened in the transactions read can be scored: an older balance has an unknown cost
-      if (!book.has(mint)) book.set(mint, { cost: 0, proceeds: 0, opened: m.pre === 0n, buys: 0, bought: 0n, sold: 0n, other: 0n, net: 0n })
-      book.get(mint)!.net += delta(m)
-    }
     const traded = [...tx.tokens].filter(([mint, m]) => !QUOTE_MINTS.has(mint) && m.decimals > 0)
-    const stable = (mint: string) => (tx.tokens.has(mint) ? units(delta(tx.tokens.get(mint)!), tx.tokens.get(mint)!.decimals) : 0)
-    const dollars = solChange(tx) * solPrice(tx.blockTime) + stable(USDC) + stable(USDT)
-    const trade = tx.signer && traded.length === 1 && Math.abs(dollars) >= 0.05 ? traded[0] : null
     for (const [mint, m] of traded) {
-      const p = book.get(mint)!
-      const d = delta(m)
-      if (trade?.[0] === mint && d > 0n && dollars < 0) {
-        p.cost -= dollars
-        p.buys++
-        p.bought += d
-      } else if (trade?.[0] === mint && d < 0n && dollars > 0) {
-        p.proceeds += dollars
-        p.sold -= d
-      } else p.other += d < 0n ? -d : d
+      // Only positions opened in the transactions read can be scored: an older balance has an unknown cost
+      if (!book.has(mint)) book.set(mint, { opened: m.pre === 0n, cost: 0, proceeds: 0, bought: 0n, sold: 0n, decimals: m.decimals, fills: [] })
+    }
+    if (!tx.signer || traded.length !== 1) continue
+    const dollars = dollarsOf(tx, solPrice)
+    if (Math.abs(dollars) < 0.05) continue
+    const [mint, m] = traded[0]
+    const p = book.get(mint)!
+    const d = delta(m)
+    const amount = units(d < 0n ? -d : d, m.decimals)
+    if (d > 0n && dollars < 0) {
+      p.cost -= dollars
+      p.bought += d
+      p.fills.push({ t: tx.blockTime, side: 'buy', usd: -dollars, price: -dollars / amount })
+    } else if (d < 0n && dollars > 0) {
+      p.proceeds += dollars
+      p.sold -= d
+      p.fills.push({ t: tx.blockTime, side: 'sell', usd: dollars, price: dollars / amount })
     }
   }
   return book
@@ -628,7 +713,7 @@ function positions(txs: Tx[], solPrice: SolPrice) {
 
 type Held = Map<string, { ui: number; raw: bigint }>
 
-/** Token balances the wallet holds today, by mint: for display (ui) and to check the books (raw base units) */
+/** Token balances the wallet holds today, by mint (ui amounts, and raw base units) */
 async function readBalances(url: string, wallet: string): Promise<Held> {
   const held: Held = new Map()
   type Accounts = {
@@ -645,26 +730,24 @@ async function readBalances(url: string, wallet: string): Promise<Held> {
   return held
 }
 
-type Price = { usd: number; liquidity: number | null }
-
-/** Dollar prices from Jupiter, with the liquidity behind them, by mint. Tokens Jupiter can't price are left out. */
+/** Dollar prices from Jupiter, by mint. Tokens Jupiter can't price are left out. */
 async function readPrices(mints: string[]) {
-  const prices = new Map<string, Price>()
+  const prices = new Map<string, number>()
   for (let i = 0; i < mints.length; i += 50) {
     const ids = mints.slice(i, i + 50).join(',')
     const res = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ids}`)
     if (!res.ok) continue
-    const body = (await res.json()) as Record<string, { usdPrice?: number; liquidity?: number } | null>
-    for (const [mint, p] of Object.entries(body)) if (p?.usdPrice != null) prices.set(mint, { usd: p.usdPrice, liquidity: p.liquidity ?? null })
+    const body = (await res.json()) as Record<string, { usdPrice?: number } | null>
+    for (const [mint, p] of Object.entries(body)) if (p?.usdPrice != null) prices.set(mint, p.usdPrice)
   }
   return prices
 }
 
 /** SOL's daily price over the year, by UTC day: CoinGecko, or Kraken when CoinGecko refuses */
-async function fetchSolHistory(): Promise<Record<string, number>> {
+async function fetchSolHistory(geckoKey?: string): Promise<Record<string, number>> {
   // CoinGecko answers 403 to requests without a user agent, which is how a Worker's fetch goes out
   const gecko = await fetch(`https://api.coingecko.com/api/v3/coins/solana/market_chart/range?vs_currency=usd&from=${FROM}&to=${TO}`, {
-    headers: { Accept: 'application/json', 'User-Agent': 'spark-wrapped/1.0' },
+    headers: { Accept: 'application/json', 'User-Agent': 'spark-wrapped/1.0', ...(geckoKey && { 'x-cg-demo-api-key': geckoKey }) },
   }).catch(() => null)
   if (gecko?.ok) {
     const { prices } = (await gecko.json()) as { prices: [number, number][] }
@@ -680,11 +763,11 @@ async function fetchSolHistory(): Promise<Record<string, number>> {
 }
 
 /** SOL's daily price over the year, kept in the edge cache so wallets share one request a day */
-async function readSolHistory(): Promise<Map<string, number>> {
+async function readSolHistory(geckoKey?: string): Promise<Map<string, number>> {
   const edge = typeof caches === 'undefined' ? null : (caches as unknown as { default: Cache }).default
   const key = new Request(`https://wrapped.cache/sol-history/v2/${YEAR}/${day(Date.now() / 1000)}`)
   const hit = edge && (await edge.match(key))
-  const history = hit ? ((await hit.json()) as Record<string, number>) : await fetchSolHistory()
+  const history = hit ? ((await hit.json()) as Record<string, number>) : await fetchSolHistory(geckoKey)
   if (edge && !hit) {
     const copy = new Response(JSON.stringify(history), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${CACHE_SECONDS}` } })
     await edge.put(key, copy).catch(() => {})
@@ -692,39 +775,151 @@ async function readSolHistory(): Promise<Map<string, number>> {
   return new Map(Object.entries(history))
 }
 
-/** Smallest position worth calling a trade, in dollars */
+/** Smallest trade worth calling one: what the tokens sold had cost, in dollars */
 const MIN_TRADE = 10
-/** Books that don't balance by more than this share of what was bought are left out: some moves were not seen */
-const SLACK = 0.02
-/** A bag worth more than this share of the token's liquidity can't be sold near its price: left out rather than guessed */
-const MAX_LIQUIDITY_SHARE = 0.2
+/** Buys and sells drawn on the chart, at most */
+const MAX_FILLS = 40
 
-async function bestAndWorst(txs: Tx[], held: Held, solPrice: SolPrice) {
-  const book = [...positions(txs, solPrice)].filter(([mint, p]) => {
-    if (!p.opened || p.buys === 0 || p.cost < MIN_TRADE) return false
-    const slack = (p.bought * BigInt(Math.round(SLACK * 1000))) / 1000n
-    const abs = (n: bigint) => (n < 0n ? -n : n)
-    // Tokens sent away, received for free or moved through a pool have no known dollar value
-    if (p.other > slack) return false
-    // What the books say is left must be what the wallet holds: otherwise trades were missed (a read capped
-    // mid-year, or a sale made elsewhere)
-    return abs(p.net - (held.get(mint)?.raw ?? 0n)) <= slack
-  })
-  const stillHeld = book.filter(([mint]) => (held.get(mint)?.ui ?? 0) > 0).map(([mint]) => mint)
-  const prices = await readPrices(stillHeld.slice(0, 150))
-  const scored = book.flatMap(([mint, p]) => {
-    const amount = held.get(mint)?.ui ?? 0
-    const price = prices.get(mint)
-    // A balance Jupiter can't price can't be valued: the position is left out rather than guessed
-    if (amount > 0 && price == null) return []
-    const open = amount * (price?.usd ?? 0)
-    if (open >= 1 && price?.liquidity != null && open > price.liquidity * MAX_LIQUIDITY_SHARE) return []
-    const value = p.proceeds + open
-    return [{ mint, cost: p.cost, value, pnl: value - p.cost, open: open >= 1 }]
+/**
+ * Best and worst trades by realized PnL: for each token bought then sold this year, what the sold tokens brought
+ * back minus what they had cost (at the average buy price). Tokens still held are not counted: no guess at what
+ * they would sell for. Tokens sold beyond what was bought (an airdrop, a transfer in) are scaled back to the bought amount.
+ */
+function bestAndWorst(txs: Tx[], held: Held, solPrice: SolPrice) {
+  const scored = [...positions(txs, solPrice)].flatMap(([mint, p]) => {
+    if (!p.opened || p.bought === 0n || p.sold === 0n) return []
+    const closed = p.sold < p.bought ? p.sold : p.bought
+    const cost = (p.cost * Number(closed)) / Number(p.bought)
+    const value = (p.proceeds * Number(closed)) / Number(p.sold)
+    if (cost < MIN_TRADE) return []
+    const fills = p.fills.length > MAX_FILLS ? [...p.fills.slice(0, MAX_FILLS / 2), ...p.fills.slice(-MAX_FILLS / 2)] : p.fills
+    return [
+      {
+        mint,
+        cost,
+        value,
+        pnl: value - cost,
+        open: (held.get(mint)?.raw ?? 0n) > 0n && p.sold < p.bought,
+        from: p.fills.find((f) => f.side === 'buy')!.t,
+        to: p.fills.findLast((f) => f.side === 'sell')!.t,
+        fills,
+      },
+    ]
   })
   const best = scored.reduce<(typeof scored)[number] | null>((b, t) => (t.pnl > 0 && (!b || t.pnl > b.pnl) ? t : b), null)
   const worst = scored.reduce<(typeof scored)[number] | null>((w, t) => (t.pnl < 0 && (!w || t.pnl < w.pnl) ? t : w), null)
   return { best, worst, positions: scored.length }
+}
+
+/**
+ * The token's price around a trade, from CoinGecko's on-chain data (GeckoTerminal): candles of the token's most
+ * liquid pool, from a little before the first buy to a little after the last sell. Hourly candles for trades of up to 3 days,
+ * every 4 hours up to 45 days, daily ones beyond.
+ */
+async function priceChart(key: string, mint: string, from: number, to: number): Promise<[number, number][]> {
+  const pad = Math.max((to - from) * 0.15, 3600 * 6)
+  const start = from - pad
+  const end = Math.min(to + pad, Date.now() / 1000)
+  const headers = { Accept: 'application/json', 'User-Agent': 'spark-wrapped/1.0', 'x-cg-demo-api-key': key }
+  const candles = await poolCandles(headers, mint, start, end).catch(() => [])
+  if (candles.length) return candles
+  // The demo plan serves pool candles of the last 180 days only: older trades use the coin's own history, for
+  // coins CoinGecko lists
+  const res = await fetch(
+    `https://api.coingecko.com/api/v3/coins/solana/contract/${mint}/market_chart/range?vs_currency=usd&from=${Math.floor(start)}&to=${Math.floor(end)}`,
+    { headers },
+  )
+  if (!res.ok) return []
+  const { prices } = (await res.json()) as { prices?: [number, number][] }
+  return (prices ?? []).map(([t, p]): [number, number] => [Math.floor(t / 1000), p])
+}
+
+async function poolCandles(headers: Record<string, string>, mint: string, start: number, end: number): Promise<[number, number][]> {
+  const base = 'https://api.coingecko.com/api/v3/onchain/networks/solana'
+  const pools = await fetch(`${base}/tokens/${mint}/pools?page=1`, { headers })
+  if (!pools.ok) return []
+  const pool = ((await pools.json()) as { data?: { attributes: { address: string } }[] }).data?.[0]?.attributes.address
+  if (!pool) return []
+  const span = end - start
+  const [timeframe, aggregate, step] = span > 45 * 86400 ? ['day', 1, 86400] : span > 3 * 86400 ? ['hour', 4, 4 * 3600] : ['hour', 1, 3600]
+  const limit = Math.min(1000, Math.ceil(span / step) + 1)
+  const res = await fetch(
+    `${base}/pools/${pool}/ohlcv/${timeframe}?aggregate=${aggregate}&before_timestamp=${Math.floor(end)}&limit=${limit}&currency=usd&token=${mint}`,
+    { headers },
+  )
+  if (!res.ok) return []
+  const list = ((await res.json()) as { data?: { attributes?: { ohlcv_list?: number[][] } } }).data?.attributes?.ohlcv_list ?? []
+  // [time, open, high, low, close, volume], newest first
+  return list
+    .filter((c) => c[0] >= start)
+    .map((c): [number, number] => [c[0], c[4]])
+    .sort((a, b) => a[0] - b[0])
+}
+
+/** What a transaction did to the wallet's dollars: SOL at the day's price, plus USDC and USDT */
+function dollarsOf(tx: Tx, solPrice: SolPrice | null) {
+  const stable = (mint: string) => (tx.tokens.has(mint) ? units(delta(tx.tokens.get(mint)!), tx.tokens.get(mint)!.decimals) : 0)
+  return solChange(tx) * (solPrice?.(tx.blockTime) ?? 0) + stable(USDC) + stable(USDT)
+}
+
+/* ---------- Collectibles ---------- */
+
+type OwnedAsset = {
+  id: string
+  interface: string
+  burnt?: boolean
+  compression?: { compressed?: boolean }
+  grouping?: { group_key: string; group_value: string }[]
+  authorities?: { address: string }[]
+  content?: { metadata?: { name?: string } }
+}
+
+/** Interfaces of one-of-one collectibles (fungible assets and editions of a token are left out) */
+const NFT_INTERFACES = new Set(['V1_NFT', 'V2_NFT', 'LEGACY_NFT', 'ProgrammableNFT', 'MplCoreAsset'])
+/** Receipts for liquidity positions (Meteora, Raydium, Orca...): NFTs by form, not collectibles */
+const POSITION_NAME = /liquidity provider|position|whirlpool|concentrated liquidity/i
+
+/**
+ * Collectibles held today, read with DAS. Compressed NFTs are left out: they cost a fraction of a cent to mint,
+ * so they are what spammers airdrop by the thousand ("Claim 5000 JUP", "WIF lucky drop"...).
+ */
+async function readCollectibles(url: string, wallet: string) {
+  const assets: OwnedAsset[] = []
+  for (let page = 1; page <= 5; page++) {
+    const res = await rpc<{ items: OwnedAsset[] }>(url, 'getAssetsByOwner', { ownerAddress: wallet, page, limit: 1000 })
+    assets.push(...res.items)
+    if (res.items.length < 1000) break
+  }
+  return assets.filter(
+    (a) => NFT_INTERFACES.has(a.interface) && !a.burnt && !a.compression?.compressed && !POSITION_NAME.test(a.content?.metadata?.name ?? ''),
+  )
+}
+
+/** Packs bought, cards sold back and cards still held, on each ripping platform */
+function ripping(txs: Tx[], collectibles: OwnedAsset[] | null, solPrice: SolPrice | null): WrappedRip[] {
+  return RIPPING.map((r) => {
+    let packs = 0
+    let spent = 0
+    let soldBack = 0
+    let recovered = 0
+    for (const tx of txs) {
+      if (tx.failed || !tx.signer) continue
+      const dollars = dollarsOf(tx, solPrice)
+      if (tx.toTreasury.has(r.treasury) && dollars < 0) {
+        packs++
+        spent -= dollars
+      } else if (tx.fromTreasury.has(r.treasury) && dollars > 0) {
+        soldBack++
+        recovered += dollars
+      }
+    }
+    const cards = (collectibles ?? []).filter(
+      (a) =>
+        a.grouping?.some((g) => g.group_key === 'collection' && r.collections.includes(g.group_value)) ||
+        a.authorities?.some((au) => r.authorities.includes(au.address)),
+    ).length
+    return { platform: r.name, packs, spent, soldBack, recovered, cards }
+  }).filter((r) => r.packs || r.soldBack || r.cards)
 }
 
 type Check = { id: string; label: string; match: (tx: Tx) => boolean; mints?: string[] }
@@ -767,6 +962,10 @@ const ADD_LIQUIDITY = new Set([
   'a8e3323ebdab54b0', // add_balance_liquidity
   '4f237a54ad0f5dbf', // add_imbalance_liquidity
   '04e4d747e1fd77ce', // bootstrap_liquidity
+  'd13b3f5b6fc899e4', // add_liquidity_by_weight2
+  'df37e14e8c6406bc', // add_liquidity_by_strategy_one_side2
+  '6de657a22c31614b', // initialize_position_and_add_liquidity_by_strategy
+  '5c04b0c177b95309', // rebalance_liquidity: DLMM moves the position's liquidity to new bins, adding to it
 ])
 const PHOENIX = 'PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY'
 /** Deaton, the Triceratops skull tokenized by Jurassic Finance ($TRCH1) */
@@ -810,7 +1009,7 @@ const CHECKS: Check[] = [
     },
     mints: [DINO],
   },
-  { id: 'cc-pack', label: 'Opened a Collector Crypt pack', match: (tx) => tx.signer && tx.marks.has(CC_GACHA) },
+  { id: 'cc-pack', label: 'Opened a Collector Crypt pack', match: (tx) => tx.signer && tx.toTreasury.has(CC_GACHA) && solChange(tx) <= 0 },
   { id: 'pump', label: 'Pump coin trader', match: () => false },
   { id: 'meteora-lp', label: 'Meteora LP', match: (tx) => METEORA.some((p) => tx.lp.has(p)) },
   { id: 'kamino-lend', label: 'Kamino lender', match: touches(...KAMINO_LEND) },
@@ -830,7 +1029,9 @@ type Found = Partial<Record<string, { count: number; held?: boolean; unit?: stri
 function checklist(txs: Tx[], held: Held | null, found: Found): WrappedCheck[] {
   return CHECKS.map((c) => {
     const f = found[c.id]
-    const count = txs.filter((tx) => !tx.failed && c.match(tx)).length
+    const counter = actionCounter()
+    for (const tx of txs) if (!tx.failed && c.match(tx)) counter.add(c.id, tx)
+    const count = counter.counts.get(c.id)?.actions ?? 0
     return {
       id: c.id,
       label: c.label,
@@ -1047,19 +1248,28 @@ async function readOwnership(key: string, wallet: string): Promise<Wrapped['owne
 
 /* ---------- Handler ---------- */
 
+/** Adds the price chart to the best and worst trades, when a CoinGecko key is set */
+async function withCharts<T extends { best: Chartable | null; worst: Chartable | null }>(key: string | undefined, trades: T) {
+  const chart = async (t: Chartable | null) => (t ? { ...t, chart: key ? await priceChart(key, t.mint, t.from, t.to).catch(() => []) : [] } : null)
+  const [best, worst] = await Promise.all([chart(trades.best), chart(trades.worst)])
+  return { ...trades, best, worst }
+}
+type Chartable = Omit<WrappedTrade, 'chart' | 'symbol' | 'name' | 'images'>
+
 export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped> {
   const url = env.HELIUS_RPC_URL
   const jupiter = jupiterLookup()
-  const [calendar, firstSeen, read, held, solToday, solHistory, ownership] = await Promise.all([
+  const [calendar, firstSeen, read, held, solToday, solHistory, ownership, collectibles] = await Promise.all([
     readCalendar(url, wallet),
     readFirstSeen(url, wallet).catch(() => null),
     readTransactions(url, wallet),
     readBalances(url, wallet).catch(() => null),
     readPrices([SOL_MINT])
-      .then((p) => p.get(SOL_MINT)?.usd ?? null)
+      .then((p) => p.get(SOL_MINT) ?? null)
       .catch(() => null),
-    readSolHistory().catch(() => null),
+    readSolHistory(env.COINGECKO_API_KEY).catch(() => null),
     env.RESOLVED_API_KEY ? readOwnership(env.RESOLVED_API_KEY, wallet) : Promise.resolve(null),
+    readCollectibles(url, wallet).catch(() => null),
   ])
   const { topMints, ...summary } = summarise(read.txs)
   const first = firstTransaction(read.txs)
@@ -1068,7 +1278,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
   const solPrice: SolPrice | null = solNow ? (t) => solHistory?.get(day(t)) ?? solNow : null
 
   const [trades, stocks, swissborg] = await Promise.all([
-    held && solPrice ? bestAndWorst(read.txs, held, solPrice).catch(() => null) : null,
+    held && solPrice ? withCharts(env.COINGECKO_API_KEY, bestAndWorst(read.txs, held, solPrice)).catch(() => null) : null,
     tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
     swissborgDeposits(url, read.txs).catch(() => 0),
   ])
@@ -1095,6 +1305,8 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
       analysed: read.txs.length,
       complete: read.complete,
       ...summary,
+      nfts: collectibles?.length ?? summary.nfts,
+      ripping: ripping(read.txs, collectibles, solPrice),
       tokens: topMints
         .map(([mint, count]) => named({ mint, count }))
         .filter((t) => !t.symbol || !BORING_SYMBOL.test(t.symbol))
@@ -1153,7 +1365,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v8/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v9/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
