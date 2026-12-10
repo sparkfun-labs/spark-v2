@@ -523,6 +523,51 @@ function buildSlides(w: WrappedData): Slide[] {
     })
   }
 
+  if (s.fairScore) {
+    const f = s.fairScore
+    slides.push({
+      key: 'fairscore',
+      content: (
+        <div>
+          <Label>Your FairScore</Label>
+          <Big>
+            <span className="text-brand-gradient">
+              <CountUp value={formatNumber(f.score, f.max === 100 ? 1 : 0)} />
+            </span>
+            <span className="text-2xl font-medium text-muted"> / {f.max}</span>
+          </Big>
+          {f.tier && (
+            <p className="mt-3">
+              <span className="rounded-full border border-brand/40 bg-brand/10 px-3 py-1 text-sm font-bold text-brand capitalize">{f.tier}</span>
+            </p>
+          )}
+          <p className="mt-4 text-muted">Your reputation on Solana, by FairScale.</p>
+          {f.highlights.length > 0 && (
+            <div className="mt-6 flex flex-col gap-2">
+              {f.highlights.map((h) => (
+                <div key={h.label} className="flex items-baseline justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+                  <span>
+                    <span className="block font-bold">{h.label}</span>
+                    <span className="text-sm text-muted">{h.raw}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-sm font-bold text-brand">Top {formatNumber(h.top, 1)}%</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <a
+            href="https://fairscale.xyz"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="relative z-20 mt-5 inline-block text-sm text-muted underline underline-offset-4 hover:text-ink"
+          >
+            See it on FairScale
+          </a>
+        </div>
+      ),
+    })
+  }
+
   if (s.transactions > 0 && s.checks.length) {
     const ticked = (c: (typeof s.checks)[number]) => c.count > 0 || c.held
     const done = s.checks.filter(ticked).length
@@ -624,12 +669,13 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
   const canvas = useRef<HTMLCanvasElement>(null)
   const [url, setUrl] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     const c = document.createElement('canvas')
     canvas.current = c
-    drawWrappedCard(c, w.wallet, p, stats).then(() => setUrl(c.toDataURL('image/png')))
-  }, [w.wallet, p, stats])
+    drawWrappedCard(c, p, stats, w.solana.fairScore).then(() => setUrl(c.toDataURL('image/png')))
+  }, [w.solana.fairScore, p, stats])
 
   const text = `My ${WRAPPED_YEAR} on Solana: ${p.title}.\n\nGet your Solana Wrapped on @JustSparkIdeas`
   const filename = `solana-wrapped-${WRAPPED_YEAR}-${w.wallet.slice(0, 4)}.png`
@@ -640,6 +686,18 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
     a.download = filename
     a.click()
     setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+  }
+
+  /** Puts the card on the clipboard as an image, ready to paste in a post or a chat */
+  const copy = async (blob: Blob) => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+      return true
+    } catch {
+      return false
+    }
   }
 
   const share = async () => {
@@ -654,8 +712,9 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
         await navigator.share({ files: [file], text: `${text} justspark.fun/wrapped` }).catch(() => {})
         return
       }
-      // Desktop: X can't receive an image from a link, so the card is saved to attach it
-      download(blob)
+      // Desktop: X can't receive an image from a link, so the card goes on the clipboard to paste in the post
+      // (saved instead when the browser refuses)
+      if (!(await copy(blob))) download(blob)
       window.open(`https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent('https://justspark.fun/wrapped')}`, '_blank', 'noopener')
     } finally {
       setBusy(false)
@@ -670,9 +729,19 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
       <div className="mt-6 aspect-[16/9] w-full overflow-hidden rounded-2xl border border-line bg-black">
         {url && <img src={url} alt={`Wrapped card: ${p.title}`} className="h-full w-full" />}
       </div>
-      <div className="mt-5 grid grid-cols-2 gap-2">
-        <Button onClick={share} disabled={!url || busy}>
-          Share on X
+      <Button onClick={share} disabled={!url || busy} className="mt-5 w-full">
+        Share on X
+      </Button>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <Button
+          variant="secondary"
+          disabled={!url}
+          onClick={async () => {
+            const blob = canvas.current && (await canvasBlob(canvas.current))
+            if (blob) await copy(blob)
+          }}
+        >
+          {copied ? 'Copied ✓' : 'Copy image'}
         </Button>
         <Button
           variant="secondary"
@@ -685,7 +754,7 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
           Download
         </Button>
       </div>
-      {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X saves the card first, so you can attach it to your post.</p>}
+      {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X copies the card: paste it into your post.</p>}
       <Button variant="dark" href={SPARK_APP} className="mt-5 w-full">
         Check what's new on ownership coins
         <ArrowUpRight />

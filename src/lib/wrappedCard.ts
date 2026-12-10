@@ -1,5 +1,5 @@
-import { formatNumber, shortAddress } from './links'
-import { WRAPPED_YEAR, type Persona } from './wrapped'
+import { formatNumber } from './links'
+import { WRAPPED_YEAR, type Persona, type Wrapped } from './wrapped'
 
 /*
  * The share card, drawn on a canvas at 1200×675 (the size X shows in full in a post).
@@ -42,7 +42,8 @@ function fit(ctx: CanvasRenderingContext2D, text: string, weight: number, size: 
   return s
 }
 
-export async function drawWrappedCard(canvas: HTMLCanvasElement, wallet: string, p: Persona, stats: CardStat[]) {
+/** The card leaves the wallet address out: it is shared publicly. The FairScore shows under the year when known. */
+export async function drawWrappedCard(canvas: HTMLCanvasElement, p: Persona, stats: CardStat[], fair: Wrapped['solana']['fairScore']) {
   await Promise.all([document.fonts.load(`700 80px ${SANS}`), document.fonts.load(`500 24px ${SANS}`), document.fonts.load(`400 20px ${MONO}`)]).catch(
     () => {},
   )
@@ -68,7 +69,7 @@ export async function drawWrappedCard(canvas: HTMLCanvasElement, wallet: string,
 
   const PAD = 64
 
-  // Header: logo, and the year and wallet on the right
+  // Header: logo, and the year and FairScore on the right
   if (logo) {
     const h = 40
     ctx.drawImage(logo, PAD, PAD - 4, (logo.width / logo.height) * h, h)
@@ -78,9 +79,17 @@ export async function drawWrappedCard(canvas: HTMLCanvasElement, wallet: string,
   ctx.font = `500 22px ${MONO}`
   ctx.fillStyle = '#ffffff'
   ctx.fillText(`WRAPPED ${WRAPPED_YEAR}`, CARD_W - PAD, PAD + 4)
-  ctx.font = `400 20px ${MONO}`
-  ctx.fillStyle = MUTED
-  ctx.fillText(shortAddress(wallet), CARD_W - PAD, PAD + 36)
+  if (fair) {
+    const score = `FairScore ${formatNumber(fair.score, fair.max === 100 ? 1 : 0)}`
+    const tier = fair.tier ? ` · ${fair.tier[0].toUpperCase()}${fair.tier.slice(1)}` : ''
+    ctx.font = `500 20px ${MONO}`
+    ctx.fillStyle = MUTED
+    ctx.fillText(tier, CARD_W - PAD, PAD + 38)
+    const tierW = ctx.measureText(tier).width
+    ctx.font = `700 20px ${MONO}`
+    ctx.fillStyle = BRAND
+    ctx.fillText(score, CARD_W - PAD - tierW, PAD + 38)
+  }
 
   // Title
   ctx.textAlign = 'left'

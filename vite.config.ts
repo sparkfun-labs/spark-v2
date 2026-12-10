@@ -22,7 +22,7 @@ function wrappedDevApi(env: Record<string, string>): Plugin {
             return res.end(JSON.stringify({ error: 'Enter a valid Solana address' }))
           }
           const mod = await server.ssrLoadModule('/functions/api/wrapped.ts')
-          const data = await mod.computeWrapped({ HELIUS_RPC_URL: env.HELIUS_RPC_URL, RESOLVED_API_KEY: env.RESOLVED_API_KEY, COINGECKO_API_KEY: env.COINGECKO_API_KEY }, wallet)
+          const data = await mod.computeWrapped({ HELIUS_RPC_URL: env.HELIUS_RPC_URL, RESOLVED_API_KEY: env.RESOLVED_API_KEY, COINGECKO_API_KEY: env.COINGECKO_API_KEY, FAIRSCALE_API_KEY: env.FAIRSCALE_API_KEY }, wallet)
           res.end(JSON.stringify(data))
         } catch (e) {
           res.statusCode = 502

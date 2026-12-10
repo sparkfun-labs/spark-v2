@@ -10,6 +10,7 @@
  *   CoinGecko doesn't answer) values each trade's SOL at the price of its day (best and worst trade).
  * - CoinGecko's on-chain API (secret COINGECKO_API_KEY, optional): the price chart of the best and worst trades.
  * - Helius DAS getAssetsByOwner: collectibles held today, and the cards from ripping platforms.
+ * - FairScale (secret FAIRSCALE_API_KEY, optional): the wallet's FairScore, its reputation on Solana.
  * - Jupiter's token list (tag "stocks"): tokenized stocks the wallet bought (xStocks, Sunrise/Backpack, Ondo).
  * - A second look at the addresses the wallet sent funds to: SwissBorg sweeps its deposit addresses to its hot wallet.
  * - 01Resolved wallet analytics (secret RESOLVED_API_KEY, optional): ICOs joined, decision-market trading and
@@ -21,6 +22,8 @@
 interface Env {
   HELIUS_RPC_URL: string
   RESOLVED_API_KEY?: string
+  /** FairScale portal key (optional): the wallet's FairScore */
+  FAIRSCALE_API_KEY?: string
   /** CoinGecko API key (demo or pro, optional): the price chart of the best and worst trades */
   COINGECKO_API_KEY?: string
   ALLOWED_ORIGINS?: string
@@ -233,6 +236,16 @@ export type WrappedRip = {
 }
 /** The best card pulled from a pack: worth what the platform paid to buy it back, or its insured value if kept */
 export type WrappedHit = { platform: string; name: string; images: string[]; value: number; how: 'sold' | 'insured' }
+/**
+ * The wallet's FairScore from FairScale: 0-100 when an X account is linked to the wallet (on-chain and social
+ * together), 0-800 for the wallet alone. `highlights` are the on-chain lines where the wallet ranks best.
+ */
+export type WrappedFairScore = {
+  score: number
+  max: number
+  tier?: string
+  highlights: { label: string; top: number; raw: string }[]
+}
 export type WrappedIco = {
   symbol: string
   name: string
@@ -267,6 +280,7 @@ export type Wrapped = {
     nfts: number
     ripping: WrappedRip[]
     hit: WrappedHit | null
+    fairScore: WrappedFairScore | null
     /** The first transaction the wallet signed this year */
     firstTx: { signature: string; blockTime: number; apps: string[]; moves: WrappedMove[] } | null
     /**
@@ -1327,6 +1341,39 @@ async function readOwnership(key: string, wallet: string): Promise<Wrapped['owne
 /** A ripping item of the checklist: packs bought on these platforms, and whether their cards are still held */
 const packs = (platforms: WrappedRip[]) => ({ count: platforms.reduce((n, r) => n + r.packs, 0), unit: 'pack', held: platforms.some((r) => r.cards > 0) })
 
+/* ---------- FairScale ---------- */
+
+type FairLine = { top: string | null; score: number | null; raw: string | null }
+type FairOnchain = Partial<Record<'holdings' | 'trade_behaviour' | 'finances' | 'activity', Record<string, FairLine>>> & { fairscore?: number }
+type FairResponse = FairOnchain & { fairscore?: number | null; tier?: string; onchain?: FairOnchain }
+
+/** On-chain lines shown on the slide, at most */
+const MAX_HIGHLIGHTS = 3
+
+/** The wallet's FairScore (10 FairScale credits a call; the edge cache keeps the answer with the rest) */
+async function readFairScore(key: string, wallet: string): Promise<WrappedFairScore | null> {
+  const res = await fetch(`https://backend.api.fairscale.xyz/api/v1/sold/score?wallet=${wallet}`, { headers: { fairkey: key, Accept: 'application/json' } })
+  if (!res.ok) return null
+  const body = (await res.json()) as FairResponse
+  if (typeof body.fairscore !== 'number') return null
+  // With an X account linked the headline is the 0-100 composite and the on-chain part moves under `onchain`
+  const composite = !!body.onchain
+  const onchain = body.onchain ?? body
+  const lines = (['activity', 'trade_behaviour', 'finances', 'holdings'] as const).flatMap((section) =>
+    Object.entries(onchain[section] ?? {}).flatMap(([label, l]) => {
+      const top = parseFloat(l.top ?? '')
+      // A line scored by being at the top: "top 2%" of transactions is a lot of them, of failed ones is few
+      return l.raw && l.score != null && Number.isFinite(top) && top < 50 && label !== 'Failed transactions' ? [{ label, top, raw: l.raw }] : []
+    }),
+  )
+  return {
+    score: body.fairscore,
+    max: composite ? 100 : 800,
+    ...(body.tier && { tier: body.tier }),
+    highlights: lines.sort((a, b) => a.top - b.top).slice(0, MAX_HIGHLIGHTS),
+  }
+}
+
 /** Adds the price chart to the best and worst trades, when a CoinGecko key is set */
 async function withCharts<T extends { best: Chartable | null; worst: Chartable | null }>(key: string | undefined, trades: T) {
   const chart = async (t: Chartable | null) => (t ? { ...t, chart: key ? await priceChart(key, t.mint, t.from, t.to).catch(() => []) : [] } : null)
@@ -1338,7 +1385,7 @@ type Chartable = Omit<WrappedTrade, 'chart' | 'symbol' | 'name' | 'images'>
 export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped> {
   const url = env.HELIUS_RPC_URL
   const jupiter = jupiterLookup()
-  const [calendar, firstSeen, read, held, solToday, solHistory, ownership, collectibles] = await Promise.all([
+  const [calendar, firstSeen, read, held, solToday, solHistory, ownership, collectibles, fairScore] = await Promise.all([
     readCalendar(url, wallet),
     readFirstSeen(url, wallet).catch(() => null),
     readTransactions(url, wallet),
@@ -1349,6 +1396,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
     readSolHistory(env.COINGECKO_API_KEY).catch(() => null),
     env.RESOLVED_API_KEY ? readOwnership(env.RESOLVED_API_KEY, wallet) : Promise.resolve(null),
     readCollectibles(url, wallet).catch(() => null),
+    env.FAIRSCALE_API_KEY ? readFairScore(env.FAIRSCALE_API_KEY, wallet).catch(() => null) : Promise.resolve(null),
   ])
   const { topMints, ...summary } = summarise(read.txs)
   const first = firstTransaction(read.txs)
@@ -1388,6 +1436,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
       nfts: collectibles?.length ?? summary.nfts,
       ripping: rip.platforms,
       hit: rip.hit,
+      fairScore,
       tokens: topMints
         .map(([mint, count]) => named({ mint, count }))
         .filter((t) => !t.symbol || !BORING_SYMBOL.test(t.symbol))
@@ -1450,7 +1499,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v13/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v14/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
