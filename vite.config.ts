@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
+import { IDEAS } from './src/data/ideas.ts'
 
 /**
  * Local dev only: answers POST /api/wrapped with the same code as the Pages Function (functions/api/wrapped.ts),
@@ -33,13 +34,34 @@ function wrappedDevApi(env: Record<string, string>): Plugin {
   }
 }
 
+/**
+ * Writes sitemap.xml at build time from the public idea list, so a new idea is listed without editing a file.
+ * Hidden ideas (HIDDEN_IDEAS) and /design-system stay out: they are reachable by URL only.
+ */
+function sitemap(): Plugin {
+  const SITE = 'https://justspark.fun'
+  const paths = ['/', '/ideas', ...IDEAS.map((i) => `/ideas/${i.slug}`), '/how-it-works', '/wrapped']
+  return {
+    name: 'sitemap',
+    apply: 'build',
+    generateBundle() {
+      const urls = paths.map((p) => `  <url><loc>${SITE}${p}</loc></url>`).join('\n')
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sitemap.xml',
+        source: `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`,
+      })
+    },
+  }
+}
+
 export default defineConfig(({ mode }) => {
   // HELIUS_RPC_URL has no VITE_ prefix, so it is only read here and never bundled into the client.
   const env = loadEnv(mode, process.cwd(), '')
   const rpc = new URL(env.HELIUS_RPC_URL || 'https://solana-rpc.publicnode.com')
 
   return {
-    plugins: [react(), tailwindcss(), nodePolyfills({ globals: { Buffer: true, process: true } }), wrappedDevApi(env)],
+    plugins: [react(), tailwindcss(), nodePolyfills({ globals: { Buffer: true, process: true } }), wrappedDevApi(env), sitemap()],
     server: {
       // Mirrors the Cloudflare Pages Function in functions/api/rpc.ts during local dev.
       proxy: {
