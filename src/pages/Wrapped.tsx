@@ -245,7 +245,7 @@ function Slides({ data }: { data: WrappedData }) {
           </>
         )}
 
-        <div key={slide.key} className="slide-in @container relative flex flex-1 flex-col overflow-y-auto px-6 pt-6 pb-2">
+        <div key={slide.key} className="slide-in @container relative flex flex-1 flex-col justify-center-safe overflow-y-auto px-6 pt-6 pb-2">
           {slide.content}
         </div>
 
@@ -310,8 +310,7 @@ function buildSlides(w: WrappedData): Slide[] {
     content: (
       <>
         <Eyebrow>Wrapped {WRAPPED_YEAR}</Eyebrow>
-        <Grow />
-        <p className="text-brand-gradient text-[min(96px,19cqw)] leading-[0.86] font-black tracking-[-0.05em]">
+        <p className="text-brand-gradient mt-5 text-[min(96px,19cqw)] leading-[0.86] font-black tracking-[-0.05em]">
           Your
           <br />
           {WRAPPED_YEAR}
@@ -328,7 +327,7 @@ function buildSlides(w: WrappedData): Slide[] {
           )}
         </Say>
         <p className="mt-4 text-sm text-muted">Tap to start →</p>
-        <Grow />
+        <Gap />
         <Receipt rows={[['Wallet', shortAddress(w.wallet)], s.firstSeen ? ['On Solana since', new Date(s.firstSeen * 1000).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })] : null]} />
       </>
     ),
@@ -382,7 +381,7 @@ function buildSlides(w: WrappedData): Slide[] {
             )}
           </Say>
           <Heatmap days={s.days} streak={streak ? [cal.streakFrom, cal.streakTo] : null} className="mt-6" />
-          <Grow />
+          <Gap />
           <Receipt
             rows={
               streak
@@ -435,7 +434,7 @@ function buildSlides(w: WrappedData): Slide[] {
               </div>
             ))}
           </div>
-          <Grow />
+          <Gap />
           <Receipt rows={[s.swaps > 0 && ['Swaps', formatNumber(s.swaps)], !s.complete && ['Transactions read', formatNumber(s.analysed)]]} />
         </>
       ),
@@ -478,7 +477,7 @@ function buildSlides(w: WrappedData): Slide[] {
               <Say>tokens touched this year.</Say>
             </>
           )}
-          <Grow />
+          <Gap />
           <Receipt rows={[fav && ['Tokens touched', formatNumber(s.tokensTouched)], ['Pump coins', formatNumber(s.pumpTokens)], ['NFTs held', formatNumber(s.nfts)]]} />
         </>
       ),
@@ -537,7 +536,7 @@ function buildSlides(w: WrappedData): Slide[] {
               </div>
             ))}
           </div>
-          <Grow />
+          <Gap />
           {packs > 0 && <Receipt rows={[recovered > 0 && ['Sold back for', formatUsd(recovered)], ['Cards in your vault', formatNumber(cards)]]} />}
         </>
       ),
@@ -561,7 +560,7 @@ function buildSlides(w: WrappedData): Slide[] {
           <div className="mt-5 flex min-h-0 justify-center">
             <CardImage images={h.images} label={h.name} />
           </div>
-          <Grow />
+          <Gap />
           <Receipt rows={[['Priced as', h.how === 'sold' ? `Bought back by ${h.platform}` : `Insured value on ${h.platform}`]]} />
         </>
       ),
@@ -602,7 +601,7 @@ function buildSlides(w: WrappedData): Slide[] {
             )}
           </Say>
           <p className="mt-4 text-pretty text-muted">FairScale scores how trustworthy a wallet is on Solana, from how it holds, trades, earns and shows up over time.</p>
-          <Grow />
+          <Gap />
           <a
             href="https://fairscale.xyz"
             target="_blank"
@@ -646,7 +645,7 @@ function buildSlides(w: WrappedData): Slide[] {
               </>
             )}
           </Say>
-          <Grow />
+          <Gap />
           <Receipt
             rows={[
               best && ['Best pick', `$${best.symbol} · ${formatNumber(multiple(best.value, best.invested), 2)}x`],
@@ -693,7 +692,7 @@ function buildSlides(w: WrappedData): Slide[] {
               </div>
             ))}
           </div>
-          <Grow />
+          <Gap />
           <p className="text-sm text-muted">Tap for your card to share →</p>
         </>
       ),
@@ -839,7 +838,7 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
   }
 
   return (
-    <div className="relative z-20 flex flex-1 flex-col">
+    <div className="relative z-20 flex flex-col">
       <Eyebrow>Share your year</Eyebrow>
       <Say>
         <Em>{p.title}</Em>, on one card.
@@ -873,7 +872,7 @@ function ShareCard({ w, persona: p, stats }: { w: WrappedData; persona: ReturnTy
         </Button>
       </div>
       {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X copies the card: paste it into your post.</p>}
-      <Grow />
+      <Gap />
       <Button variant="dark" href={SPARK_APP} className="mt-5 w-full">
         Check what's new on ownership coins
         <ArrowUpRight />
@@ -919,9 +918,9 @@ function Em({ children, className, color = 'text-accent' }: { children: ReactNod
   return <em className={cx('font-bold not-italic in-[.wrapped-flame]:font-black', color, className)}>{children}</em>
 }
 
-/** Pushes what follows to the bottom of the slide */
-function Grow() {
-  return <div className="min-h-5 flex-1" />
+/** The space before the details: the slide stays one block, centred on the card, with no hole in the middle */
+function Gap() {
+  return <div className="h-8 shrink-0" />
 }
 
 type Row = [label: string, value: string] | null | undefined | false | ''
@@ -1073,7 +1072,7 @@ function FirstTransaction({ tx }: { tx: NonNullable<WrappedData['solana']['first
           ))}
         </div>
       )}
-      <Grow />
+      <Gap />
       <Receipt rows={[['Time', `${when.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' })} UTC`], tx.apps[0] && ['App', tx.apps[0]]]} />
       <a
         href={`https://orbmarkets.io/tx/${tx.signature}`}
@@ -1107,7 +1106,7 @@ function Trade({ label, trade: t, positions, solPricing }: { label: string; trad
         : in for {formatUsd(t.cost)}, out for {formatUsd(t.value)}.
       </Say>
       <TradeChart trade={t} />
-      <Grow />
+      <Gap />
       <Receipt
         rows={[
           ['Return', `${formatNumber(multiple(t.value, t.cost), 1)}x`],
@@ -1136,13 +1135,28 @@ function formatPrice(p: number) {
  */
 function TradeChart({ trade: t }: { trade: WrappedTrade }) {
   const W = 320
-  const H = 150
+  const H = 120
   const PAD = 8
   const GUTTER = 52 // room for the price labels on the right
   const points = t.chart
-  if (!points.length && t.fills.length < 2) return null
-  const times = [...points.map((p) => p[0]), ...t.fills.map((f) => f.t)]
-  const prices = [...points.map((p) => p[1]), ...t.fills.map((f) => f.price)].filter((p) => p > 0)
+  // A fill priced far outside the market (a transfer read as a buy, a bundled transaction) would squash the chart
+  // into a line: with a price history, fills more than OUTLIER times away from its range are not drawn. Without one,
+  // the fills are the only prices there are, and all of them are drawn
+  const OUTLIER = 5
+  const market = points.map((p) => p[1]).filter((p) => p > 0)
+  const [lo, hi] = market.length >= 2 ? [Math.min(...market), Math.max(...market)] : [0, Infinity]
+  const fills = t.fills.filter((f) => f.price > 0 && f.price >= lo / OUTLIER && f.price <= hi * OUTLIER)
+  if (!points.length && fills.length < 2) return null
+  // Average prices of every fill, weighted by dollars: what a token cost and what it sold for on the whole
+  const average = (side: 'buy' | 'sell') => {
+    const own = t.fills.filter((f) => f.side === side && f.price > 0)
+    const usd = own.reduce((n, f) => n + f.usd, 0)
+    const tokens = own.reduce((n, f) => n + f.usd / f.price, 0)
+    return tokens > 0 ? usd / tokens : null
+  }
+  const times = [...points.map((p) => p[0]), ...fills.map((f) => f.t)]
+  const averages = [average('buy'), average('sell')].filter((p): p is number => p != null)
+  const prices = [...market, ...fills.map((f) => f.price), ...averages]
   const [t0, t1] = [Math.min(...times), Math.max(...times)]
   const [p0, p1] = [Math.min(...prices), Math.max(...prices)]
   // Log scale: memecoin charts move by multiples
@@ -1151,13 +1165,6 @@ function TradeChart({ trade: t }: { trade: WrappedTrade }) {
   const x = (u: number) => PAD + ((u - t0) / (t1 - t0 || 1)) * (right - PAD * 2)
   const y = (p: number) => H - PAD - ((Math.log(p) - l0) / (l1 - l0 || 1)) * (H - PAD * 2)
   const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('')
-  // Average prices, weighted by dollars: what a token cost and what it sold for on the whole
-  const average = (side: 'buy' | 'sell') => {
-    const fills = t.fills.filter((f) => f.side === side)
-    const usd = fills.reduce((n, f) => n + f.usd, 0)
-    const tokens = fills.reduce((n, f) => n + f.usd / f.price, 0)
-    return tokens > 0 ? usd / tokens : null
-  }
   const levels = (['buy', 'sell'] as const).flatMap((side) => {
     const price = average(side)
     return price == null ? [] : [{ side, price, label: side === 'buy' ? 'Avg buy' : 'Avg sell' }]
@@ -1173,7 +1180,7 @@ function TradeChart({ trade: t }: { trade: WrappedTrade }) {
         ) : (
           // No price history: the trade's own prices, joined
           <path
-            d={t.fills.map((f, i) => `${i ? 'L' : 'M'}${x(f.t).toFixed(1)},${y(f.price).toFixed(1)}`).join('')}
+            d={fills.map((f, i) => `${i ? 'L' : 'M'}${x(f.t).toFixed(1)},${y(f.price).toFixed(1)}`).join('')}
             fill="none"
             stroke="currentColor"
             strokeWidth={1}
@@ -1192,7 +1199,7 @@ function TradeChart({ trade: t }: { trade: WrappedTrade }) {
             </text>
           </g>
         ))}
-        {t.fills.map((f, i) => (
+        {fills.map((f, i) => (
           <circle
             key={i}
             cx={x(f.t)}
