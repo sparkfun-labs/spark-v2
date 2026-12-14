@@ -24,6 +24,8 @@
   --cursor-glow: rgb(245 145 34 / 0.38);
   --sh-card: 0 1px 2px rgb(10 10 10 / 0.06), 0 16px 36px -18px rgb(10 10 10 / 0.18);
   --sh-float: 0 8px 20px 0 rgb(10 10 10 / 0.16);
+  /* The word a sentence leans on: orange, ink on the orange Flame slides of Wrapped */
+  --accent: #f85e1b;
 }
 
 [data-theme='dark'] {
@@ -56,6 +58,7 @@
   --color-art: var(--art);
   --color-brand: #f59122;
   --color-brand-dark: #f85e1b;
+  --color-accent: var(--accent);
   --color-success: #00b078;
   --color-error: #d64853;
   --color-telegram: #229ed9;
@@ -242,6 +245,37 @@
 .bar-grow {
   transform-origin: left;
   animation: bar-grow 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/*
+ * Wrapped slides: three surfaces. Night is the dark theme, Paper the light theme, Flame the brand gradient, kept for
+ * the peaks of the story. Each slide also carries data-theme, so text-ink, text-muted, bg-surface… follow it.
+ */
+.wrapped-night {
+  --muted: #a3a3a3;
+  background:
+    radial-gradient(120% 70% at 85% 0%, rgb(245 145 34 / 0.28), transparent 60%),
+    #0c0c0c;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.07),
+    var(--sh-float);
+}
+.wrapped-paper {
+  background: #faf7f2;
+  box-shadow:
+    0 0 0 1px rgb(60 40 20 / 0.08),
+    var(--sh-float);
+}
+.wrapped-flame {
+  --surface: rgb(20 17 14 / 0.1);
+  --surface-hover: rgb(20 17 14 / 0.16);
+  --line: rgb(20 17 14 / 0.2);
+  --muted: rgb(20 17 14 / 0.75);
+  --accent: #14110e;
+  background:
+    radial-gradient(90% 60% at 20% 110%, rgb(20 17 14 / 0.22), transparent 70%),
+    linear-gradient(135deg, #f59122, #f85e1b);
+  box-shadow: var(--sh-float);
 }
 
 @keyframes pulse-dot {
