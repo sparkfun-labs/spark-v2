@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { IDEAS, PARTNERS, season } from '../data/ideas'
 import { useTrackRecord } from '../lib/useTrackRecord'
+import { FairScaleWidget } from '../components/FairScaleWidget'
 import { HeroCarousel } from '../components/HeroCarousel'
 import { IdeaMarquee } from '../components/IdeaMarquee'
 import { WordRotator } from '../components/WordRotator'
@@ -148,6 +149,9 @@ export default function Home() {
                 <p className="text-lg font-bold">{p.name}</p>
               </a>
             ))}
+          </div>
+          <div className="mt-8 flex justify-center">
+            <FairScaleWidget />
           </div>
         </div>
       </section>
