@@ -1133,14 +1133,18 @@ const BRICKS = 'R9y4zxC5Kwh1MwJq7siy6yAWxGu97LDPuGu9ndB19P3'
 const DELIVERY_WINDOW = 3600
 const MAX_CARD_LOOKUPS = 1000
 
-/** Which Rip Cars collections the wallet pulled from this year, or holds a card of today */
+/**
+ * Which Rip Cars collections the wallet pulled from this year, or holds a card of today, with a card of each:
+ * one still held first, else one pulled this year
+ */
 async function ripCarsCollections(url: string, wallet: string, txs: Tx[], collectibles: OwnedAsset[] | null) {
-  const found = new Set<string>()
+  const found = new Map<string, OwnedAsset>()
   const collectionOf = (a: OwnedAsset) => a.grouping?.find((g) => g.group_key === 'collection')?.group_value
-  for (const a of collectibles ?? []) {
+  const keep = (a: OwnedAsset) => {
     const c = collectionOf(a)
-    if (c === HOT_WHEELS || c === BRICKS) found.add(c)
+    if ((c === HOT_WHEELS || c === BRICKS) && (!found.has(c) || !assetImage(found.get(c)!).length)) found.set(c, a)
   }
+  for (const a of collectibles ?? []) keep(a)
   const bought = txs.filter((tx) => !tx.failed && tx.signer && tx.toTreasury.has(RIP_CARS_TREASURY)).map((tx) => tx.blockTime)
   const ids = new Set<string>()
   for (const tx of txs) {
@@ -1149,12 +1153,13 @@ async function ripCarsCollections(url: string, wallet: string, txs: Tx[], collec
   }
   if (ids.size) {
     const assets = await rpc<(OwnedAsset | null)[]>(url, 'getAssetBatch', { ids: [...ids].slice(0, MAX_CARD_LOOKUPS) }).catch((): (OwnedAsset | null)[] => [])
-    for (const a of assets) {
-      const c = a && collectionOf(a)
-      if (c === HOT_WHEELS || c === BRICKS) found.add(c)
-    }
+    for (const a of assets) if (a) keep(a)
   }
-  return { hotWheels: found.has(HOT_WHEELS), bricks: found.has(BRICKS) }
+  const card = (c: string) => {
+    const a = found.get(c)
+    return a ? { name: a.content?.metadata?.name?.trim() || null, images: assetImage(a) } : null
+  }
+  return { hotWheels: found.has(HOT_WHEELS), bricks: found.has(BRICKS), cards: { hotWheels: card(HOT_WHEELS), bricks: card(BRICKS) } }
 }
 
 /** Solana Mobile: the Seeker Genesis Token (one per activated phone, Token-2022 group member) and the SKR token */
@@ -1221,9 +1226,17 @@ const HACKS: (Usage & { at: number; lost: number })[] = [
 const uses = (u: Usage) => (tx: Tx) => !tx.failed && (!!u.programs?.some((p) => tx.all.has(p)) || !!u.mints?.some((m) => tx.tokens.has(m)))
 const holds = (u: Usage, held: Held | null) => !!u.mints?.some((m) => (held?.get(m)?.ui ?? 0) > 0)
 
+/** A Rip Cars card: its name and image candidates (Helius CDN first) */
+export type RipCard = { name: string | null; images: string[] }
+
 export type WrappedBadges = {
-  /** Firsts on chain: Deaton the dino, a Rip Cars Hot Wheels car, a Bricks LEGO set */
-  history: { dino: boolean; hotWheels: boolean; bricks: boolean }
+  /** Firsts on chain: Deaton the dino, a Rip Cars Hot Wheels car, a Bricks LEGO set, and the wallet's card of each */
+  history: {
+    dino: boolean
+    hotWheels: boolean
+    bricks: boolean
+    cards: { hotWheels: RipCard | null; bricks: RipCard | null }
+  }
   /** kySOL, Kyros' restaked SOL, and the yield strategies rated by YieldCompass the wallet used */
   smart: { kysol: boolean; strategies: string[] }
   /** Exploited protocols the wallet used before the exploit */
@@ -1237,7 +1250,7 @@ export type WrappedBadges = {
 function badges(
   txs: Tx[],
   held: Held | null,
-  found: { dino: boolean; rip: { hotWheels: boolean; bricks: boolean }; genesis: boolean; stocks: boolean },
+  found: { dino: boolean; rip: Omit<WrappedBadges['history'], 'dino'>; genesis: boolean; stocks: boolean },
 ): WrappedBadges {
   const used = (u: Usage) => holds(u, held) || txs.some(uses(u))
   const privateTxs = txs.filter((tx) => PRIVACY.some((u) => uses(u)(tx)))
@@ -1569,7 +1582,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
     tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
     swissborgDeposits(url, read.txs).catch(() => 0),
     ripping(url, read.txs, collectibles, solPrice).catch(() => ({ platforms: [], hit: null })),
-    ripCarsCollections(url, wallet, read.txs, collectibles).catch(() => ({ hotWheels: false, bricks: false })),
+    ripCarsCollections(url, wallet, read.txs, collectibles).catch(() => ({ hotWheels: false, bricks: false, cards: { hotWheels: null, bricks: null } })),
     seekerGenesis(url, wallet).catch(() => false),
   ])
 
@@ -1669,7 +1682,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v16/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v17/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {

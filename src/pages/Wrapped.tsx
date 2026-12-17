@@ -169,15 +169,16 @@ function Loading() {
 
 /**
  * Each slide sits on one of three surfaces: Night (the dark theme) for most of the story, Paper (the light theme) for
- * the lists, Flame (the brand gradient) for its peaks only, never two in a row
+ * the lists, Flame (the brand gradient) for its peaks only, never two in a row. Alarm is Night lit red, for the hacks
  */
-type Surface = 'night' | 'paper' | 'flame'
+type Surface = 'night' | 'paper' | 'flame' | 'alarm'
 type Slide = { key: string; surface: Surface; content: ReactNode }
 
 const SURFACES: Record<Surface, { theme: 'dark' | 'light'; className: string }> = {
   night: { theme: 'dark', className: 'wrapped-night' },
   paper: { theme: 'light', className: 'wrapped-paper' },
   flame: { theme: 'light', className: 'wrapped-flame' },
+  alarm: { theme: 'dark', className: 'wrapped-night wrapped-alarm' },
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -626,12 +627,21 @@ function buildSlides(w: WrappedData): Slide[] {
   }
 
   const b = s.badges
-  const firsts = b
-    ? ([
-        b.history.dino && ['The first dinosaur on chain', 'Deaton, a Triceratops skull by Jurassic Finance'],
-        b.history.hotWheels && ['The first Hot Wheels on Solana', 'A car pulled on Rip Cars'],
-        b.history.bricks && ['The first LEGO on Solana', 'A set pulled from Bricks, on Rip Cars'],
-      ].filter(Boolean) as [string, string][])
+  const ripCar = '/apps/ripcars.io.png'
+  const firsts: Exhibit[] = b
+    ? [
+        b.history.dino && { title: 'First dinosaur', detail: 'Deaton', images: ['/wrapped/deaton.jpg'] },
+        b.history.hotWheels && {
+          title: 'First Hot Wheels',
+          detail: b.history.cards?.hotWheels?.name ?? 'Pulled on Rip Cars',
+          images: [...(b.history.cards?.hotWheels?.images ?? []), ripCar],
+        },
+        b.history.bricks && {
+          title: 'First LEGO',
+          detail: b.history.cards?.bricks?.name ?? 'Pulled from Bricks',
+          images: [...(b.history.cards?.bricks?.images ?? []), ripCar],
+        },
+      ].filter((x): x is Exhibit => !!x)
     : []
   if (firsts.length) {
     slides.push({
@@ -640,13 +650,13 @@ function buildSlides(w: WrappedData): Slide[] {
       content: (
         <>
           <Eyebrow>You were part of history</Eyebrow>
-          <Hero fit={String(firsts.length).length + 4} max={120}>
+          <Hero fit={String(firsts.length).length + 4} max={110}>
             {firsts.length} {firsts.length === 1 ? 'first' : 'firsts'}
           </Hero>
           <Say>
-            Things that never lived on chain before 2026. <Em>You own a piece of it.</Em>
+            {firsts.length === 1 ? 'A first' : 'Firsts'} of {firsts.length === 1 ? 'its' : 'their'} kind on Solana. <Em>You own a piece of it.</Em>
           </Say>
-          <Ticks items={firsts} />
+          <Exhibits items={firsts} />
         </>
       ),
     })
@@ -711,28 +721,34 @@ function buildSlides(w: WrappedData): Slide[] {
 
   if (b && b.hacks.length) {
     const h = b.hacks
+    const lost = h.reduce((sum, x) => sum + x.lost, 0)
     slides.push({
       key: 'hacks',
-      surface: 'night',
+      surface: 'alarm',
       content: (
         <>
           <Eyebrow>Hack survivor</Eyebrow>
-          <Hero fit={String(h.length).length} gradient>
-            <CountUp value={formatNumber(h.length)} />
+          <Struck names={h.map((x) => x.name)} />
+          <Hero fit={formatUsd(lost, true).length} max={120}>
+            <span className="text-[#ff6b57]">{formatUsd(lost, true)}</span>
           </Hero>
           <Say>
             {h.length === 1 ? (
               <>
-                You used <Em>{h[0].name}</Em> before it got exploited. Still here.
+                drained from <Em>{h[0].name}</Em> on {shortDay(h[0].day)}. You used it before the exploit. <Em>You made it out.</Em>
               </>
             ) : (
               <>
-                exploits you lived through. <Em>Still here.</Em>
+                drained from {h.length} apps you used before their exploits. <Em>You made it out.</Em>
               </>
             )}
           </Say>
-          <Gap />
-          <Receipt rows={h.map((x): Row => [x.name, `${shortDay(x.day)} · ${formatUsd(x.lost, true)} drained`])} />
+          {h.length > 1 && (
+            <>
+              <Gap />
+              <Receipt max={h.length} rows={h.map((x): Row => [x.name, `${shortDay(x.day)} · −${formatUsd(x.lost, true)}`])} />
+            </>
+          )}
         </>
       ),
     })
@@ -1218,19 +1234,57 @@ function Tick({ small }: { small?: boolean }) {
   )
 }
 
-/** Ticked rows: a title and a detail line each */
-function Ticks({ items }: { items: [title: string, detail: string][] }) {
+type Exhibit = { title: string; detail: string; images: string[] }
+
+/** The wallet's firsts as pinned exhibits: the object's picture, what it was the first of, and its name */
+function Exhibits({ items }: { items: Exhibit[] }) {
+  const tilt = ['-rotate-2', 'rotate-1', '-rotate-1']
   return (
-    <div className="mt-5 grid gap-1.5">
-      {items.map(([title, detail]) => (
-        <div key={title} className="flex min-w-0 items-center gap-3 rounded-2xl bg-surface px-3.5 py-2.5">
-          <Tick />
-          <span className="min-w-0">
-            <span className="block truncate text-[15px] font-bold">{title}</span>
-            <span className="block truncate font-mono text-xs text-muted">{detail}</span>
-          </span>
-        </div>
+    <div className={cx('mt-6 grid gap-3', items.length === 1 ? 'max-w-48 grid-cols-1' : items.length === 2 ? 'grid-cols-2' : 'grid-cols-3')}>
+      {items.map((x, i) => (
+        <figure key={x.title} className={cx('min-w-0 rounded-2xl bg-white p-1.5 pb-2.5 text-[#14110e] shadow-xl shadow-black/25', tilt[i])}>
+          <ExhibitImage images={x.images} label={x.detail} />
+          <figcaption className="mt-2 px-1">
+            <span className="block text-[13px] leading-tight font-bold text-balance">{x.title}</span>
+            <span className="mt-0.5 block truncate font-mono text-[10.5px] text-[#14110e]/60">{x.detail}</span>
+          </figcaption>
+        </figure>
       ))}
+    </div>
+  )
+}
+function ExhibitImage({ images, label }: { images: string[]; label: string }) {
+  const [tried, setTried] = useState(0)
+  const src = images[tried]
+  return (
+    <div className="aspect-[4/5] w-full overflow-hidden rounded-xl bg-[#14110e]">
+      {src && <img src={src} alt={label} onError={() => setTried((n) => n + 1)} className="h-full w-full object-cover" />}
+    </div>
+  )
+}
+
+/** The exploited apps' logos, struck through in red and overlapping, stamped SURVIVED */
+function Struck({ names }: { names: string[] }) {
+  const size = names.length > 2 ? 48 : 60
+  return (
+    <div className="mt-5 flex items-center">
+      {names.map((name, i) => (
+        <span
+          key={name}
+          className="relative shrink-0 rounded-[14px] ring-4 ring-[#0c0c0c]"
+          style={{ marginLeft: i ? -size / 6 : 0, zIndex: names.length - i }}
+        >
+          <span className="block opacity-75 grayscale">
+            <AppLogo name={name} size={size} />
+          </span>
+          <svg viewBox="0 0 40 40" className="absolute inset-0" style={{ width: size, height: size }} aria-hidden="true">
+            <path d="M7 33 33 7" stroke="#ff6b57" strokeWidth={3.2} strokeLinecap="round" />
+          </svg>
+        </span>
+      ))}
+      <span className="ml-4 shrink-0 -rotate-6 rounded-lg border-[3px] border-brand px-2 py-1 font-mono text-sm font-bold tracking-[0.2em] text-brand uppercase">
+        Survived
+      </span>
     </div>
   )
 }
@@ -1250,8 +1304,8 @@ function Chips({ items }: { items: string[] }) {
 type Row = [label: string, value: string] | null | undefined | false | ''
 
 /** At most three details at the bottom, like the lines of a receipt: label, dotted leader, value */
-function Receipt({ rows }: { rows: Row[] }) {
-  const shown = rows.filter((r): r is [string, string] => !!r).slice(0, 3)
+function Receipt({ rows, max = 3 }: { rows: Row[]; max?: number }) {
+  const shown = rows.filter((r): r is [string, string] => !!r).slice(0, max)
   if (!shown.length) return null
   return (
     <div className="grid gap-[7px] font-mono text-[12.5px]">
@@ -1306,6 +1360,7 @@ const APP_SITES: Record<string, string> = {
   'Collector Crypt': 'collectorcrypt.com',
   Phygitals: 'phygitals.com',
   'Rip Cars': 'ripcars.io',
+  Avici: 'avici.money',
 }
 
 /** Loads the logos of the apps slide as soon as the data is in, so they are cached before the slide shows */
