@@ -630,7 +630,7 @@ function buildSlides(w: WrappedData): Slide[] {
   const ripCar = '/apps/ripcars.io.png'
   const firsts: Exhibit[] = b
     ? [
-        b.history.dino && { title: 'First dinosaur', detail: 'Deaton', images: ['/wrapped/deaton.jpg'] },
+        b.history.dino && { title: 'First dinosaur', detail: 'Deaton', images: ['/wrapped/deaton.webp'], cutout: true },
         b.history.hotWheels && {
           title: 'First Hot Wheels',
           detail: b.history.cards?.hotWheels?.name ?? 'Pulled on Rip Cars',
@@ -1234,7 +1234,8 @@ function Tick({ small }: { small?: boolean }) {
   )
 }
 
-type Exhibit = { title: string; detail: string; images: string[] }
+/** cutout: a picture on a transparent background, shown whole on a light backdrop rather than cropped */
+type Exhibit = { title: string; detail: string; images: string[]; cutout?: boolean }
 
 /** The wallet's firsts as pinned exhibits: the object's picture, what it was the first of, and its name */
 function Exhibits({ items }: { items: Exhibit[] }) {
@@ -1243,7 +1244,7 @@ function Exhibits({ items }: { items: Exhibit[] }) {
     <div className={cx('mt-6 grid gap-3', items.length === 1 ? 'max-w-48 grid-cols-1' : items.length === 2 ? 'grid-cols-2' : 'grid-cols-3')}>
       {items.map((x, i) => (
         <figure key={x.title} className={cx('min-w-0 rounded-2xl bg-white p-1.5 pb-2.5 text-[#14110e] shadow-xl shadow-black/25', tilt[i])}>
-          <ExhibitImage images={x.images} label={x.detail} />
+          <ExhibitImage images={x.images} label={x.detail} cutout={x.cutout} />
           <figcaption className="mt-2 px-1">
             <span className="block text-[13px] leading-tight font-bold text-balance">{x.title}</span>
             <span className="mt-0.5 block truncate font-mono text-[10.5px] text-[#14110e]/60">{x.detail}</span>
@@ -1253,12 +1254,19 @@ function Exhibits({ items }: { items: Exhibit[] }) {
     </div>
   )
 }
-function ExhibitImage({ images, label }: { images: string[]; label: string }) {
+function ExhibitImage({ images, label, cutout }: { images: string[]; label: string; cutout?: boolean }) {
   const [tried, setTried] = useState(0)
   const src = images[tried]
   return (
-    <div className="aspect-[4/5] w-full overflow-hidden rounded-xl bg-[#14110e]">
-      {src && <img src={src} alt={label} onError={() => setTried((n) => n + 1)} className="h-full w-full object-cover" />}
+    <div className={cx('aspect-[4/5] w-full overflow-hidden rounded-xl', cutout ? 'bg-[radial-gradient(circle_at_50%_40%,#fbf6ee,#e9dfcf)]' : 'bg-[#14110e]')}>
+      {src && (
+        <img
+          src={src}
+          alt={label}
+          onError={() => setTried((n) => n + 1)}
+          className={cx('h-full w-full', cutout ? 'object-contain p-1.5 drop-shadow-[0_6px_8px_rgb(20_17_14/0.3)]' : 'object-cover')}
+        />
+      )}
     </div>
   )
 }
