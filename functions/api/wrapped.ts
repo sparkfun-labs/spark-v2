@@ -295,6 +295,7 @@ export type Wrapped = {
     trades: { best: WrappedTrade | null; worst: WrappedTrade | null; positions: number; solPricing: 'daily' | 'today' } | null
     /** Protocols from the Wrapped checklist and how many transactions touched each */
     checks: WrappedCheck[]
+    badges: WrappedBadges
   }
   ownership: {
     icos: WrappedIco[]
@@ -410,6 +411,8 @@ type Tx = {
   fromTreasury: Set<string>
   /** Every account of a transaction paid out of a ripping treasury: the card sold back is one of them */
   accounts?: string[]
+  /** Every account of a transaction that ran Metaplex Core: a Core card the wallet received is one of them */
+  core?: string[]
 }
 
 function parse(tx: FullTransaction, wallet: string): Tx | null {
@@ -495,6 +498,7 @@ function parse(tx: FullTransaction, wallet: string): Tx | null {
     toTreasury,
     fromTreasury,
     ...(fromTreasury.size && { accounts: keys }),
+    ...(all.has(MPL_CORE) && { core: keys }),
   }
 }
 
@@ -1117,6 +1121,136 @@ function checklist(txs: Tx[], held: Held | null, found: Found): WrappedCheck[] {
   })
 }
 
+/*
+ * Badges: slides that show only when the wallet did the thing. Addresses checked on mainnet on 2026-12-17.
+ */
+
+const MPL_CORE = 'CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d'
+/** Rip Cars collections (Metaplex Core): Hot Wheels cars, and Bricks, LEGO sets and minifigures (from December 2026) */
+const HOT_WHEELS = 'DiRqf7eyipQ7nPKtjWzFUZRyWT3M63GC75qyMDHe9Z81'
+const BRICKS = 'R9y4zxC5Kwh1MwJq7siy6yAWxGu97LDPuGu9ndB19P3'
+/** A pack's card lands in a transaction Rip Cars signs, after the payment: the ones within this window are read */
+const DELIVERY_WINDOW = 3600
+const MAX_CARD_LOOKUPS = 1000
+
+/** Which Rip Cars collections the wallet pulled from this year, or holds a card of today */
+async function ripCarsCollections(url: string, wallet: string, txs: Tx[], collectibles: OwnedAsset[] | null) {
+  const found = new Set<string>()
+  const collectionOf = (a: OwnedAsset) => a.grouping?.find((g) => g.group_key === 'collection')?.group_value
+  for (const a of collectibles ?? []) {
+    const c = collectionOf(a)
+    if (c === HOT_WHEELS || c === BRICKS) found.add(c)
+  }
+  const bought = txs.filter((tx) => !tx.failed && tx.signer && tx.toTreasury.has(RIP_CARS_TREASURY)).map((tx) => tx.blockTime)
+  const ids = new Set<string>()
+  for (const tx of txs) {
+    if (tx.failed || !tx.core || !bought.some((t) => tx.blockTime >= t && tx.blockTime - t <= DELIVERY_WINDOW)) continue
+    for (const k of tx.core) if (k !== wallet) ids.add(k)
+  }
+  if (ids.size) {
+    const assets = await rpc<(OwnedAsset | null)[]>(url, 'getAssetBatch', { ids: [...ids].slice(0, MAX_CARD_LOOKUPS) }).catch((): (OwnedAsset | null)[] => [])
+    for (const a of assets) {
+      const c = a && collectionOf(a)
+      if (c === HOT_WHEELS || c === BRICKS) found.add(c)
+    }
+  }
+  return { hotWheels: found.has(HOT_WHEELS), bricks: found.has(BRICKS) }
+}
+
+/** Solana Mobile: the Seeker Genesis Token (one per activated phone, Token-2022 group member) and the SKR token */
+const SKR = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3'
+const SEEKER_GROUP = 'GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te'
+
+/** Whether the wallet holds a Seeker Genesis Token: a Token-2022 mint whose group is Seeker's */
+async function seekerGenesis(url: string, wallet: string) {
+  type Accounts = { value: { account: { data: { parsed: { info: { mint: string; tokenAmount: { amount: string; decimals: number } } } } } }[] }
+  const res = await rpc<Accounts>(url, 'getTokenAccountsByOwner', [wallet, { programId: TOKEN_2022 }, { encoding: 'jsonParsed' }])
+  const mints = res.value
+    .map((a) => a.account.data.parsed.info)
+    .filter((i) => i.tokenAmount.amount === '1' && i.tokenAmount.decimals === 0)
+    .map((i) => i.mint)
+    .slice(0, 100)
+  if (!mints.length) return false
+  type Mints = { value: ({ data: { parsed?: { info?: { extensions?: { extension: string; state?: { group?: string } }[] } } } } | null)[] }
+  const info = await rpc<Mints>(url, 'getMultipleAccounts', [mints, { encoding: 'jsonParsed' }])
+  return info.value.some((m) => m?.data.parsed?.info?.extensions?.some((e) => e.extension === 'tokenGroupMember' && e.state?.group === SEEKER_GROUP))
+}
+
+const KYSOL = 'kySo1nETpsZE2NWe5vj2C64mPSciH1SppmHb4XieQ7B'
+const JITOSOL = 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn'
+const MSOL = 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So'
+const SYRUP_USDC = 'AvZZF1YaZDziPY2RCK4oJrRVrbN3mTD9NL24hPeaZeUj'
+const ONYC = '5Y8NV33Vv7WbnLfq3zBcKSdYPrk7g2KoiQoe7M2tcxp5'
+const USDY = 'A1KLoBrKBde8Ty9qtNQUtq3C2ortoC3u7twggz7sEto6'
+const PRIME = '3b8X44fLF9ooXaUm3hhSgjpmVs6rZZ3pPoGnGahc3Uu7'
+
+type Usage = { name: string; programs?: string[]; mints?: string[] }
+
+/** Yield strategies YieldCompass rates, by the protocol's own token or program */
+const YIELD_STRATEGIES: Usage[] = [
+  { name: 'Kyros', mints: [KYSOL] },
+  { name: 'Jito', mints: [JITOSOL] },
+  { name: 'Marinade', mints: [MSOL] },
+  { name: 'Kamino', programs: KAMINO_LEND },
+  { name: 'Maple', mints: [SYRUP_USDC] },
+  { name: 'OnRe', mints: [ONYC] },
+]
+
+/** Real-world assets beyond tokenized stocks: treasuries, reinsurance, credit, home equity */
+const RWA_TOKENS: Usage[] = [
+  { name: 'Ondo USDY', mints: [USDY] },
+  { name: 'OnRe ONyc', mints: [ONYC] },
+  { name: 'Maple syrupUSDC', mints: [SYRUP_USDC] },
+  { name: 'Figure PRIME', mints: [PRIME] },
+]
+
+/** Privacy apps: Privacy Cash's shielded pool, and apps running on Arcium's encrypted execution (Umbra...) */
+const PRIVACY: Usage[] = [
+  { name: 'Privacy Cash', programs: ['9fhQBbumKEFuXtMBDw8AaQyAjCorLGJQiS3skWZdQyQD'] },
+  { name: 'Arcium', programs: ['Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ'] },
+]
+
+/** 2026's Solana exploits. Rain's card programs hold Avici's card balances. `at` is the day of the exploit (UTC). */
+const HACKS: (Usage & { at: number; lost: number })[] = [
+  { name: 'Drift', at: Date.UTC(2026, 3, 1) / 1000, lost: 280_000_000, programs: ['dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH'] },
+  { name: 'Avici', at: Date.UTC(2026, 7, 28) / 1000, lost: 500_000, programs: ['26DkA98jjctzPkBEteUsN935CR4dsKx3XvjrtE7MeL4a', '3zVB27Gap6fbxpAcV2hsBBUcV3vRjkCikBXREiyBzDuc'] },
+  { name: 'Hylo', at: Date.UTC(2026, 11, 11) / 1000, lost: 9_860_000, programs: HYLO, mints: HYLO_MINTS },
+  { name: 'Omnipair', at: Date.UTC(2026, 11, 14) / 1000, lost: 155_000, programs: [OMNIPAIR] },
+]
+
+const uses = (u: Usage) => (tx: Tx) => !tx.failed && (!!u.programs?.some((p) => tx.all.has(p)) || !!u.mints?.some((m) => tx.tokens.has(m)))
+const holds = (u: Usage, held: Held | null) => !!u.mints?.some((m) => (held?.get(m)?.ui ?? 0) > 0)
+
+export type WrappedBadges = {
+  /** Firsts on chain: Deaton the dino, a Rip Cars Hot Wheels car, a Bricks LEGO set */
+  history: { dino: boolean; hotWheels: boolean; bricks: boolean }
+  /** kySOL, Kyros' restaked SOL, and the yield strategies rated by YieldCompass the wallet used */
+  smart: { kysol: boolean; strategies: string[] }
+  /** Exploited protocols the wallet used before the exploit */
+  hacks: { name: string; day: string; lost: number }[]
+  seeker: { genesis: boolean; skr: boolean }
+  privacy: { apps: string[]; transactions: number }
+  /** Real-world assets bought this year or held today, tokenized stocks included */
+  rwa: { assets: string[] }
+}
+
+function badges(
+  txs: Tx[],
+  held: Held | null,
+  found: { dino: boolean; rip: { hotWheels: boolean; bricks: boolean }; genesis: boolean; stocks: boolean },
+): WrappedBadges {
+  const used = (u: Usage) => holds(u, held) || txs.some(uses(u))
+  const privateTxs = txs.filter((tx) => PRIVACY.some((u) => uses(u)(tx)))
+  return {
+    history: { dino: found.dino, ...found.rip },
+    smart: { kysol: used(YIELD_STRATEGIES[0]), strategies: YIELD_STRATEGIES.filter(used).map((u) => u.name) },
+    hacks: HACKS.filter((h) => txs.some((tx) => tx.blockTime < h.at && uses(h)(tx))).map((h) => ({ name: h.name, day: day(h.at), lost: h.lost })),
+    seeker: { genesis: found.genesis, skr: used({ name: 'SKR', mints: [SKR] }) },
+    privacy: { apps: PRIVACY.filter((u) => privateTxs.some(uses(u))).map((u) => u.name), transactions: privateTxs.length },
+    rwa: { assets: [...(found.stocks ? ['Tokenized stocks'] : []), ...RWA_TOKENS.filter(used).map((u) => u.name)] },
+  }
+}
+
 /** Tokenized stocks (xStocks, Sunrise/Backpack Securities, Ondo...): Jupiter tags them "stocks" once verified */
 const isStock = (t: JupiterToken | undefined) => !!t?.tags?.includes('stocks') && t.tags.includes('verified')
 
@@ -1430,12 +1564,26 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
   const solNow = solToday ?? (solHistory?.size ? [...solHistory.values()].at(-1)! : null)
   const solPrice: SolPrice | null = solNow ? (t) => solHistory?.get(day(t)) ?? solNow : null
 
-  const [trades, stocks, swissborg, rip] = await Promise.all([
+  const [trades, stocks, swissborg, rip, ripCars, genesis] = await Promise.all([
     held && solPrice ? withCharts(env.COINGECKO_API_KEY, bestAndWorst(read.txs, held, solPrice)).catch(() => null) : null,
     tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
     swissborgDeposits(url, read.txs).catch(() => 0),
     ripping(url, read.txs, collectibles, solPrice).catch(() => ({ platforms: [], hit: null })),
+    ripCarsCollections(url, wallet, read.txs, collectibles).catch(() => ({ hotWheels: false, bricks: false })),
+    seekerGenesis(url, wallet).catch(() => false),
   ])
+
+  const checks = checklist(read.txs, held, {
+    pump: { count: summary.pumpTokens, unit: 'coin' },
+    stocks,
+    swissborg: { count: swissborg, unit: 'deposit' },
+    // 01Resolved counts every ICO the wallet joined, beyond the transactions read
+    metadao: { count: ownership?.icos.length ?? 0, unit: 'ICO', held: !!ownership?.holdings.length },
+    // Packs counted one by one (several bought in a minute are still several packs); cards kept from a
+    // platform tick its item even when the packs were bought before the year
+    'pokemon-gacha': packs(rip.platforms.filter((r) => r.platform !== 'Rip Cars')),
+    'ripcars-gacha': packs(rip.platforms.filter((r) => r.platform === 'Rip Cars')),
+  })
 
   const info = await describe(
     url,
@@ -1476,16 +1624,12 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
         worst: trades.worst && named(trades.worst),
         solPricing: solHistory?.size ? 'daily' : 'today',
       },
-      checks: checklist(read.txs, held, {
-        pump: { count: summary.pumpTokens, unit: 'coin' },
-        stocks,
-        swissborg: { count: swissborg, unit: 'deposit' },
-        // 01Resolved counts every ICO the wallet joined, beyond the transactions read
-        metadao: { count: ownership?.icos.length ?? 0, unit: 'ICO', held: !!ownership?.holdings.length },
-        // Packs counted one by one (several bought in a minute are still several packs); cards kept from a
-        // platform tick its item even when the packs were bought before the year
-        'pokemon-gacha': packs(rip.platforms.filter((r) => r.platform !== 'Rip Cars')),
-        'ripcars-gacha': packs(rip.platforms.filter((r) => r.platform === 'Rip Cars')),
+      checks,
+      badges: badges(read.txs, held, {
+        dino: checks.some((c) => c.id === 'dino' && (c.count > 0 || c.held)),
+        rip: ripCars,
+        genesis,
+        stocks: stocks.count > 0 || stocks.held,
       }),
     },
     ownership,
@@ -1525,7 +1669,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v15/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v16/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {
