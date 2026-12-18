@@ -9,6 +9,7 @@ import { LINKS, formatNumber, formatUsd, shortAddress } from '../lib/links'
 import { useTrackRecord } from '../lib/useTrackRecord'
 import { copySnapshot } from '../lib/snapshot'
 import { SurpriseButton } from '../components/WrappedSurprise'
+import { track } from '../lib/track'
 import { WRAPPED_YEAR, calendarStats, fetchWrapped, formatDay, isSolanaAddress, multiple, persona, type Wrapped as WrappedData, type WrappedMove, type WrappedTrade } from '../lib/wrapped'
 import { canvasBlob, cardStat, drawWrappedCard, type CardStat } from '../lib/wrappedCard'
 
@@ -206,6 +207,16 @@ function Slides({ data }: { data: WrappedData }) {
     return () => document.removeEventListener('keydown', onKey)
   }, [go])
 
+  // Reached the share card (the end of the wallet's own story; an intro to ownership coins may follow): counted once
+  const ended = useRef(false)
+  const share = slides.findIndex((s) => s.key === 'share')
+  const end = share >= 0 ? share : last
+  useEffect(() => {
+    if (index < end || ended.current) return
+    ended.current = true
+    track('story_end', data.wallet)
+  }, [index, end, data.wallet])
+
   // Swipe on phones
   const touch = useRef<number | null>(null)
   const slide = slides[index]
@@ -220,6 +231,7 @@ function Slides({ data }: { data: WrappedData }) {
     if (!card.current || copied === 'busy') return
     const key = slide.key
     setCopy({ key, status: 'busy' })
+    track('slide_copy', data.wallet)
     const status = await copySnapshot(card.current, `spark-wrapped-${WRAPPED_YEAR}-${key}.png`).catch(() => 'failed' as const)
     setCopy({ key, status })
     setTimeout(() => setCopy((c) => (c?.key === key && c.status === status ? null : c)), 2500)
@@ -1105,6 +1117,7 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
 
   const share = async () => {
     if (!canvas.current) return
+    track('card_share', w.wallet)
     setBusy(true)
     try {
       const blob = await canvasBlob(canvas.current)
@@ -1134,7 +1147,7 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
         {url && <img src={url} alt={`Wrapped card: ${p.title}`} className="h-full w-full" />}
       </div>
       {/* Right under the card, where it's seen without scrolling */}
-      <SurpriseButton />
+      <SurpriseButton wallet={w.wallet} />
       <p className="mt-3 font-mono text-[10.5px] tracking-[0.08em] text-muted uppercase">
         On your card · {picked.length}/{CARD_MAX}
       </p>
@@ -1173,6 +1186,7 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
           variant="secondary"
           disabled={!url}
           onClick={async () => {
+            track('card_copy', w.wallet)
             const blob = canvas.current && (await canvasBlob(canvas.current))
             if (blob) await copy(blob)
           }}
@@ -1183,6 +1197,7 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
           variant="secondary"
           disabled={!url}
           onClick={async () => {
+            track('card_download', w.wallet)
             const blob = canvas.current && (await canvasBlob(canvas.current))
             if (blob) download(blob)
           }}

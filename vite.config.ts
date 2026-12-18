@@ -20,6 +20,14 @@ function wrappedDevApi(env: Record<string, string>): Plugin {
         out.headers.forEach((v, k) => res.setHeader(k, v))
         res.end(Buffer.from(await out.arrayBuffer()))
       })
+      // functions/api/track.ts records clicks in D1, which dev doesn't have: they are only logged here
+      server.middlewares.use('/api/track', async (req, res) => {
+        let raw = ''
+        for await (const chunk of req) raw += chunk
+        server.config.logger.info(`[track] ${raw}`)
+        res.statusCode = 204
+        res.end()
+      })
       server.middlewares.use('/api/wrapped', async (req, res) => {
         let raw = ''
         for await (const chunk of req) raw += chunk

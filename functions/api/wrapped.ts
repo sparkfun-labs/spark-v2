@@ -19,7 +19,9 @@
  * Each wallet's answer is kept in the edge cache for a few hours, so reloading or sharing it costs nothing.
  */
 
-interface Env {
+import { recordWallet, type StatsEnv } from '../stats'
+
+interface Env extends StatsEnv {
   HELIUS_RPC_URL: string
   RESOLVED_API_KEY?: string
   /** FairScale portal key (optional): the wallet's FairScore */
@@ -1731,6 +1733,8 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
     return json({ error: 'Invalid JSON' }, 400)
   }
   if (typeof wallet !== 'string' || !ADDRESS.test(wallet)) return json({ error: 'Enter a valid Solana address' }, 400)
+  // Every try counts, a cached result too: one row per wallet in D1 (see ../stats)
+  waitUntil(recordWallet(env, wallet).catch(() => {}))
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served

@@ -2,19 +2,23 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, Button, cx } from './ui'
 import { LINKS } from '../lib/links'
+import { track } from '../lib/track'
 
 /**
  * The Wrapped's surprise: a buzzing button at the end of the story opens a short film, scene after scene like a
  * video. Solana, bonding-curve coins against ownership coins, Spark and its record, then where to follow it.
  * Figures carry their source on the scene; prices and counts are dated where they come from a snapshot.
  */
-export function SurpriseButton() {
+export function SurpriseButton({ wallet }: { wallet: string }) {
   const [open, setOpen] = useState(false)
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          track('surprise_open', wallet)
+          setOpen(true)
+        }}
         className="surprise-buzz surprise-glow surprise-shine relative z-20 mt-3 w-full overflow-hidden rounded-2xl bg-brand-gradient px-4 py-3 text-left text-[#14110e]"
       >
         <span className="relative z-10 block text-[14px] leading-snug font-black text-balance">Your profile caught our eye: you invest on Solana.</span>
@@ -22,14 +26,14 @@ export function SurpriseButton() {
           We have a surprise for you <span aria-hidden="true">→</span>
         </span>
       </button>
-      {open && createPortal(<Story onClose={() => setOpen(false)} />, document.body)}
+      {open && createPortal(<Story wallet={wallet} onClose={() => setOpen(false)} />, document.body)}
     </>
   )
 }
 
 type Scene = { key: string; seconds: number | null; content: ReactNode }
 
-function Story({ onClose }: { onClose: () => void }) {
+function Story({ wallet, onClose }: { wallet: string; onClose: () => void }) {
   const scenes = SCENES
   const [index, setIndex] = useState(0)
   const [held, setHeld] = useState(false)
@@ -37,6 +41,14 @@ function Story({ onClose }: { onClose: () => void }) {
   const last = scenes.length - 1
   const go = (d: number) => setIndex((i) => Math.min(Math.max(i + d, 0), last))
   const scene = scenes[index]
+
+  // Watched to the end (the scene with the links): counted once per opening
+  const ended = useRef(false)
+  useEffect(() => {
+    if (index !== last || ended.current) return
+    ended.current = true
+    track('surprise_end', wallet)
+  }, [index, last, wallet])
 
   useEffect(() => {
     close.current?.focus()
@@ -99,6 +111,8 @@ function Story({ onClose }: { onClose: () => void }) {
           key={scene.key}
           className={cx('story-scene relative z-10 flex flex-1 flex-col justify-center-safe overflow-y-auto px-6 pt-4 pb-8', index < last && 'cursor-e-resize')}
           onClick={(e) => {
+            const link = (e.target as HTMLElement).closest('a')
+            if (link) track(link.href === LINKS.telegram ? 'surprise_telegram' : 'surprise_x', wallet)
             if ((e.target as HTMLElement).closest('a, button')) return
             const r = e.currentTarget.getBoundingClientRect()
             go(e.clientX - r.left < r.width / 3 ? -1 : 1)
