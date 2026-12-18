@@ -1133,6 +1133,8 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
       <div className="mt-4 aspect-[16/9] w-full overflow-hidden rounded-2xl bg-black ring-1 ring-white/10">
         {url && <img src={url} alt={`Wrapped card: ${p.title}`} className="h-full w-full" />}
       </div>
+      {/* Right under the card, where it's seen without scrolling */}
+      <SurpriseButton />
       <p className="mt-3 font-mono text-[10.5px] tracking-[0.08em] text-muted uppercase">
         On your card · {picked.length}/{CARD_MAX}
       </p>
@@ -1189,7 +1191,6 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
         </Button>
       </div>
       {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X copies the card: paste it into your post.</p>}
-      <SurpriseButton />
     </div>
   )
 }
