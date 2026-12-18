@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpRight, Button, cx } from './ui'
 import { LINKS } from '../lib/links'
-import { useTrackRecord } from '../lib/useTrackRecord'
 
 /**
  * The Wrapped's surprise: a buzzing button at the end of the story opens a short film, scene after scene like a
@@ -31,8 +30,7 @@ export function SurpriseButton() {
 type Scene = { key: string; seconds: number | null; content: ReactNode }
 
 function Story({ onClose }: { onClose: () => void }) {
-  const record = useTrackRecord()
-  const scenes = SCENES(record)
+  const scenes = SCENES
   const [index, setIndex] = useState(0)
   const [held, setHeld] = useState(false)
   const close = useRef<HTMLButtonElement>(null)
@@ -143,164 +141,157 @@ function Right({ children }: { children: ReactNode }) {
 
 const MetaDao = ({ size = 'h-5 w-5' }: { size?: string }) => <img src="/apps/metadao.fi.png" alt="" className={cx(size, 'shrink-0 rounded-full')} />
 
-const SCENES = (record: { label: string; value: string }[]): Scene[] => {
-  const pick = (label: string) => record.find((r) => r.label === label)?.value ?? '…'
-  return [
-    {
-      key: 'solana',
-      seconds: 5,
-      content: (
-        <>
-          <Kicker>A surprise for you</Kicker>
-          <Big>
-            Solana is where new markets are <span className="text-brand-gradient">born.</span>
-          </Big>
-          <Line>Stocks, collectibles, payments, apps: this year the internet’s boldest ideas launched here first. You were part of it.</Line>
-        </>
-      ),
-    },
-    {
-      key: 'two-ways',
-      seconds: 8,
-      content: (
-        <>
-          <Kicker>Two ways to back a new coin</Kicker>
-          <div className="mt-5 grid gap-3">
-            <div className="rounded-2xl bg-white/5 p-4 ring-1 ring-[#ff6b57]/30">
-              <p className="font-mono text-[11px] tracking-[0.1em] text-[#ff6b57] uppercase">Bonding curve</p>
-              <p className="mt-1.5 text-[22px] leading-tight font-black">A gamble.</p>
-              <p className="mt-1 text-[15px] text-muted">Nobody buys at the same price: bots get in first and cheapest, every buyer after pays more. No treasury, no rights.</p>
+const SCENES: Scene[] = [
+  {
+    key: 'solana',
+    seconds: 8,
+    content: (
+      <>
+        <Kicker>A surprise for you</Kicker>
+        <Big>
+          Solana is where new markets are <span className="text-brand-gradient">born.</span>
+        </Big>
+        <Line>Stocks, collectibles, payments, apps: this year the internet’s boldest ideas launched here first. You were part of it.</Line>
+      </>
+    ),
+  },
+  {
+    key: 'two-ways',
+    seconds: 12,
+    content: (
+      <>
+        <Kicker>Two ways to back a new coin</Kicker>
+        <div className="mt-5 grid gap-3">
+          <div className="rounded-2xl bg-white/5 p-4 ring-1 ring-[#ff6b57]/30">
+            <p className="font-mono text-[11px] tracking-[0.1em] text-[#ff6b57] uppercase">Bonding curve</p>
+            <p className="mt-1.5 text-[22px] leading-tight font-black">A gamble.</p>
+            <p className="mt-1 text-[15px] text-muted">Nobody buys at the same price: bots get in first and cheapest, every buyer after pays more. No treasury, no rights.</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 p-4 ring-1 ring-brand/40">
+            <p className="flex items-center gap-1.5 font-mono text-[11px] tracking-[0.1em] text-brand uppercase">
+              Ownership coin · by <MetaDao size="h-4 w-4" /> MetaDAO
+            </p>
+            <p className="mt-1.5 text-[22px] leading-tight font-black">A stake.</p>
+            <p className="mt-1 text-[15px] text-muted">Everyone buys at the same price, in one raise. Real rights over the treasury, money protected by rules the team can’t bend.</p>
+          </div>
+        </div>
+      </>
+    ),
+  },
+  {
+    key: 'gamble',
+    seconds: 12,
+    content: (
+      <>
+        <Kicker tone="red">Bonding curve coins · Pump.fun</Kicker>
+        <Big>Most go to zero.</Big>
+        <div className="mt-4">
+          <Stat tone="red" value="~4%" label="of traders made over $1,000, in Pump.fun’s best month in two years" />
+          <Stat tone="red" value="~1%" label="of coins ever graduate from the curve" />
+          <Stat tone="red" value="69%" label="stop trading on the day they launch" />
+        </div>
+        <Source>CoinGecko: trader PnL, Apr 2026 (realized gains only); 18.7M launches, Jan 2024 to Jun 2026 · MemeFees, Sep to Nov 2026</Source>
+      </>
+    ),
+  },
+  {
+    key: 'ownership',
+    seconds: 15,
+    content: (
+      <>
+        <p className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] text-brand uppercase">
+          <MetaDao /> Ownership coins by MetaDAO
+        </p>
+        <Big>Your money has rights.</Big>
+        <div className="mt-3">
+          <Right>What you put in sits in a treasury the team can’t touch without market approval.</Right>
+          <Right>The raise falls short? Everyone gets refunded.</Right>
+          <Right>The project goes wrong? Holders can vote to wind it down and take the USDC back.</Right>
+        </div>
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <div className="rounded-2xl bg-white/5 p-3.5">
+            <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">$420.45M</p>
+            <p className="mt-1.5 text-[13px] leading-snug text-muted">total committed over 23+ sales</p>
+          </div>
+          <div className="rounded-2xl bg-white/5 p-3.5">
+            <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">157x</p>
+            <p className="mt-1.5 text-[13px] leading-snug text-muted">LFOwn, the ownership coin ATH record</p>
+          </div>
+        </div>
+        <Source>MetaDAO, 2026</Source>
+      </>
+    ),
+  },
+  {
+    key: 'spark',
+    seconds: 14,
+    content: (
+      <>
+        <Kicker>That’s where we come in</Kicker>
+        <Big>
+          We’re <span className="text-brand-gradient">Spark.</span> We help founders launch ownership coins.
+        </Big>
+        <Line>We back founders and investors: every project gets a 3-month safety window to iterate.</Line>
+        <p className="mt-5 font-mono text-[10px] tracking-[0.08em] text-muted uppercase">Spark in 2026</p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          {[
+            ['$180K+', 'raised'],
+            ['12', 'projects funded'],
+            ['260+', 'investors'],
+            ['$1.3M+', 'committed'],
+          ].map(([value, label]) => (
+            <div key={label} className="min-w-0 rounded-2xl bg-white/5 px-3.5 py-3">
+              <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">{value}</p>
+              <p className="mt-1.5 text-[13px] text-muted">{label}</p>
             </div>
-            <div className="rounded-2xl bg-white/5 p-4 ring-1 ring-brand/40">
-              <p className="flex items-center gap-1.5 font-mono text-[11px] tracking-[0.1em] text-brand uppercase">
-                Ownership coin · by <MetaDao size="h-4 w-4" /> MetaDAO
-              </p>
-              <p className="mt-1.5 text-[22px] leading-tight font-black">A stake.</p>
-              <p className="mt-1 text-[15px] text-muted">Everyone buys at the same price, in one raise. Real rights over the treasury, money protected by rules the team can’t bend.</p>
-            </div>
+          ))}
+        </div>
+      </>
+    ),
+  },
+  {
+    key: 'hundred',
+    seconds: 13,
+    content: (
+      <>
+        <Kicker>$100 in each of Spark’s 7 idea coins</Kicker>
+        <Big>$700 in. Here’s what came out.</Big>
+        <div className="mt-5 grid grid-cols-2 gap-2">
+          <div className="rounded-2xl bg-white/5 p-4">
+            <p className="font-mono text-[10px] tracking-[0.08em] text-muted uppercase">Sold at every peak</p>
+            <p className="text-brand-gradient mt-1 text-[30px] leading-none font-black tracking-[-0.03em]">$19,616</p>
+            <p className="mt-1 font-mono text-xs text-muted">+2,702%</p>
           </div>
-        </>
-      ),
-    },
-    {
-      key: 'gamble',
-      seconds: 9,
-      content: (
-        <>
-          <Kicker tone="red">Bonding curve coins · Pump.fun</Kicker>
-          <Big>Most go to zero.</Big>
-          <div className="mt-4">
-            <Stat tone="red" value="~1%" label="of coins ever graduate from the curve" />
-            <Stat tone="red" value="69%" label="stop trading on the day they launch" />
-            <Stat tone="red" value="−96%" label="for the median graduate, 24 hours after graduating" />
-            <Stat tone="red" value="~4%" label="of traders made over $1,000, in Pump.fun’s best month in two years" />
+          <div className="rounded-2xl bg-white/5 p-4">
+            <p className="font-mono text-[10px] tracking-[0.08em] text-muted uppercase">Held until today</p>
+            <p className="mt-1 text-[30px] leading-none font-black tracking-[-0.03em]">$815</p>
+            <p className="mt-1 font-mono text-xs text-muted">+16%</p>
           </div>
-          <Source>CoinGecko: 18.7M launches, Jan 2024 to Jun 2026; trader PnL, Apr 2026 (realized gains only) · MemeFees: graduations Sep to Nov 2026</Source>
-        </>
-      ),
-    },
-    {
-      key: 'ownership',
-      seconds: 10,
-      content: (
-        <>
-          <p className="flex items-center gap-2 font-mono text-[11px] tracking-[0.12em] text-brand uppercase">
-            <MetaDao /> Ownership coins by MetaDAO
-          </p>
-          <Big>Your money has rights.</Big>
-          <div className="mt-3">
-            <Right>What you put in sits in a treasury the holders control, not the team.</Right>
-            <Right>The raise falls short? Everyone gets refunded.</Right>
-            <Right>The project goes wrong? Holders can vote to wind it down and take the USDC back.</Right>
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-2">
-            <div className="rounded-2xl bg-white/5 p-3.5">
-              <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">14x</p>
-              <p className="mt-1.5 text-[13px] leading-snug text-muted">oversubscribed: $625M committed for $45M raised, over 23 sales</p>
-            </div>
-            <div className="rounded-2xl bg-white/5 p-3.5">
-              <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">127x</p>
-              <p className="mt-1.5 text-[13px] leading-snug text-muted">for Rip Cars: $31.9M wanted in on a $250K raise</p>
-            </div>
-          </div>
-          <Source>MetaDAO docs · KuCoin News and Solana Compass, 2026</Source>
-        </>
-      ),
-    },
-    {
-      key: 'spark',
-      seconds: 10,
-      content: (
-        <>
-          <Kicker>That’s where we come in</Kicker>
-          <Big>
-            We’re <span className="text-brand-gradient">Spark.</span> We help founders launch ownership coins.
-          </Big>
-          <Line>We get them raised on Backable, then build and market alongside them.</Line>
-          <div className="mt-4 rounded-2xl bg-white/5 p-4 ring-1 ring-brand/30">
-            <p className="text-brand-gradient text-[30px] leading-none font-black tracking-[-0.03em]">10x oversubscribed</p>
-            <p className="mt-1.5 text-[14px] text-muted">$1.34M committed for $130K accepted, across Spark’s 7 ideas on Backable.</p>
-          </div>
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            {[
-              ['Raised', pick('Total raised')],
-              ['Funded', pick('Ideas funded')],
-              ['Investors', pick('Investors')],
-            ].map(([label, value]) => (
-              <div key={label} className="min-w-0 rounded-2xl bg-white/5 px-3 py-3">
-                <p className="truncate font-mono text-[10px] tracking-[0.08em] text-muted uppercase">{label}</p>
-                <p className="mt-1 truncate text-[20px] font-black">{value}</p>
-              </div>
-            ))}
-          </div>
-          <Source>ICM (@icm_stream), Nov 26, 2026 · live from justspark.fun</Source>
-        </>
-      ),
-    },
-    {
-      key: 'hundred',
-      seconds: 9,
-      content: (
-        <>
-          <Kicker>$100 in each of Spark’s 7 idea coins</Kicker>
-          <Big>$700 in. Here’s what came out.</Big>
-          <div className="mt-5 grid grid-cols-2 gap-2">
-            <div className="rounded-2xl bg-white/5 p-4">
-              <p className="font-mono text-[10px] tracking-[0.08em] text-muted uppercase">Sold at every peak</p>
-              <p className="text-brand-gradient mt-1 text-[30px] leading-none font-black tracking-[-0.03em]">$19,616</p>
-              <p className="mt-1 font-mono text-xs text-muted">+2,702%</p>
-            </div>
-            <div className="rounded-2xl bg-white/5 p-4">
-              <p className="font-mono text-[10px] tracking-[0.08em] text-muted uppercase">Held until today</p>
-              <p className="mt-1 text-[30px] leading-none font-black tracking-[-0.03em]">$815</p>
-              <p className="mt-1 font-mono text-xs text-muted">+16%</p>
-            </div>
-          </div>
-          <Line>Every Spark idea ran at least 1.5x after launch. One hit 152x.</Line>
-          <Source>ICM (@icm_stream), prices as of Nov 26, 2026. Past performance says nothing about the next one.</Source>
-        </>
-      ),
-    },
-    {
-      key: 'join',
-      seconds: null,
-      content: (
-        <>
-          <Kicker>What’s next</Kicker>
-          <Big>We’re building the tools for ownership coins.</Big>
-          <Line>Join us and get the best opportunities first, and every tool we ship around this ecosystem.</Line>
-          <div className="mt-6 grid gap-2">
-            <Button href={LINKS.telegram} className="w-full">
-              Join our Telegram
-              <ArrowUpRight />
-            </Button>
-            <Button variant="secondary" href={LINKS.x} className="w-full">
-              Follow Spark on X
-              <ArrowUpRight />
-            </Button>
-          </div>
-        </>
-      ),
-    },
-  ]
-}
+        </div>
+        <Line>Every Spark idea ran at least 1.5x after launch. One hit 152x.</Line>
+        <Source>ICM (@icm_stream), prices as of Nov 26, 2026. Past performance says nothing about the next one.</Source>
+      </>
+    ),
+  },
+  {
+    key: 'join',
+    seconds: null,
+    content: (
+      <>
+        <Kicker>What’s next</Kicker>
+        <Big>We back builders and build the tools around ownership coins to help investors.</Big>
+        <Line>Want the next investment opportunities and tools first? Join us.</Line>
+        <div className="mt-6 grid gap-2">
+          <Button href={LINKS.telegram} className="w-full">
+            Join our Telegram
+            <ArrowUpRight />
+          </Button>
+          <Button variant="secondary" href={LINKS.x} className="w-full">
+            Follow Spark on X
+            <ArrowUpRight />
+          </Button>
+        </div>
+      </>
+    ),
+  },
+]
