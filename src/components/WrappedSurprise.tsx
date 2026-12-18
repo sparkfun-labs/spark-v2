@@ -206,12 +206,13 @@ const SCENES: Scene[] = [
         <div className="mt-3">
           <Right>What you put in sits in a treasury the team can’t touch without market approval.</Right>
           <Right>The raise falls short? Everyone gets refunded.</Right>
-          <Right>The project goes wrong? Holders can vote to wind it down and take the USDC back.</Right>
+          <Right>The project goes wrong? Holders can trade to wind it down and take the USDC back.</Right>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <div className="rounded-2xl bg-white/5 p-3.5">
-            <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">$420.45M</p>
-            <p className="mt-1.5 text-[13px] leading-snug text-muted">total committed over 23+ sales</p>
+            <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">$40M+</p>
+            <p className="mt-1.5 text-[13px] leading-snug text-muted">raised over 23+ sales</p>
+            <p className="mt-1 text-[13px] leading-snug text-muted">$420.45M total committed</p>
           </div>
           <div className="rounded-2xl bg-white/5 p-3.5">
             <p className="text-brand-gradient text-[26px] leading-none font-black tracking-[-0.03em]">157x</p>
