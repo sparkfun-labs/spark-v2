@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useWallet } from '@solana/wallet-adapter-react'
-import { ArrowUpRight, Button, Glow, Pill, cx } from '../components/ui'
+import { Button, Glow, Pill, cx } from '../components/ui'
 import { CountUp } from '../components/CountUp'
 import { useConnectWallet, isPhone } from '../components/ConnectWallet'
 import { IDEAS } from '../data/ideas'
 import { LINKS, formatNumber, formatUsd, shortAddress } from '../lib/links'
 import { useTrackRecord } from '../lib/useTrackRecord'
+import { copySnapshot } from '../lib/snapshot'
+import { SurpriseButton } from '../components/WrappedSurprise'
 import { WRAPPED_YEAR, calendarStats, fetchWrapped, formatDay, isSolanaAddress, multiple, persona, type Wrapped as WrappedData, type WrappedMove, type WrappedTrade } from '../lib/wrapped'
 import { canvasBlob, cardStat, drawWrappedCard, type CardStat } from '../lib/wrappedCard'
 
@@ -65,7 +67,7 @@ function Start({ error: initialError }: { error?: string }) {
             aria-invalid={!!error}
             spellCheck={false}
             autoComplete="off"
-            className="h-12 min-w-0 flex-1 rounded-xl border border-line bg-card px-4 font-mono text-sm outline-none placeholder:font-sans placeholder:text-muted focus:border-brand"
+            className="h-14 min-w-0 shrink-0 rounded-xl border border-brand/50 bg-card px-4 font-mono text-base shadow-[0_0_0_4px_rgb(245_145_34/0.08)] outline-none placeholder:font-sans placeholder:text-ink/60 focus:border-brand focus:shadow-[0_0_0_4px_rgb(245_145_34/0.18)] sm:h-12 sm:flex-1 sm:text-sm"
           />
           <Button type="submit" size="lg">
             See my year
@@ -209,9 +211,24 @@ function Slides({ data }: { data: WrappedData }) {
   const slide = slides[index]
   const surface = SURFACES[slide.surface]
 
+  // Copy image: the slide card as a PNG, its pictures included
+  const card = useRef<HTMLDivElement>(null)
+  // What the copy of a slide did, shown only while that slide is on screen
+  const [copy_, setCopy] = useState<{ key: string; status: 'busy' | 'copied' | 'downloaded' | 'failed' } | null>(null)
+  const copied = copy_?.key === slide.key ? copy_.status : null
+  const copy = async () => {
+    if (!card.current || copied === 'busy') return
+    const key = slide.key
+    setCopy({ key, status: 'busy' })
+    const status = await copySnapshot(card.current, `spark-wrapped-${WRAPPED_YEAR}-${key}.png`).catch(() => 'failed' as const)
+    setCopy({ key, status })
+    setTimeout(() => setCopy((c) => (c?.key === key && c.status === status ? null : c)), 2500)
+  }
+
   return (
     <div className="mx-auto flex max-w-[1072px] flex-col items-center px-4 pt-3 pb-12 sm:pt-6">
       <div
+        ref={card}
         data-theme={surface.theme}
         className={cx(
           'relative isolate flex h-[min(740px,calc(100svh-150px))] min-h-[560px] w-full max-w-[440px] flex-col overflow-clip rounded-[28px] text-ink select-none',
@@ -293,6 +310,21 @@ function Slides({ data }: { data: WrappedData }) {
             Try another wallet
           </Button>
         )}
+        <Button variant="ghost" size="sm" onClick={copy} disabled={copied === 'busy'} aria-label="Copy this slide as an image" aria-live="polite">
+          {copied === 'busy' ? (
+            '…'
+          ) : copied === 'copied' || copied === 'downloaded' ? (
+            '✓'
+          ) : (
+            <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.7} aria-hidden="true">
+              <rect x="6.5" y="6.5" width="10" height="10" rx="2" />
+              <path d="M13.5 6.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v7A1.5 1.5 0 0 0 5 13.5h1.5" />
+            </svg>
+          )}
+          <span className="hidden sm:inline">
+            {copied === 'copied' ? 'Copied' : copied === 'downloaded' ? 'Downloaded' : copied === 'failed' ? 'Try again' : 'Copy image'}
+          </span>
+        </Button>
       </div>
     </div>
   )
@@ -670,28 +702,20 @@ function buildSlides(w: WrappedData): Slide[] {
       content: (
         <>
           <Eyebrow>Smart investor</Eyebrow>
-          <Hero fit={b.smart.kysol ? 6 : String(st.length).length} max={b.smart.kysol ? 120 : 140} gradient>
-            {b.smart.kysol ? 'kySOL' : <CountUp value={formatNumber(st.length)} />}
+          <Hero fit={String(st.length).length} gradient>
+            <CountUp value={formatNumber(st.length)} />
           </Hero>
           <Say>
-            {b.smart.kysol ? (
-              <>
-                You restaked with <Em>Kyros</Em>. Your SOL worked twice.
-              </>
-            ) : (
-              <>
-                {st.length === 1 ? 'yield strategy' : 'yield strategies'} put to work. <Em>Smart money.</Em>
-              </>
-            )}
+            {st.length === 1 ? 'yield strategy' : 'yield strategies'} put to work. <Em>Smart money.</Em>
           </Say>
-          <Chips items={st} />
+          <LogoChips items={st.map((x) => ({ label: x.name, images: x.images }))} />
           <p className="mt-4 text-pretty text-muted">YieldCompass rates Solana yield strategies on risk and realized return.</p>
           <Gap />
           <a
             href="https://yieldcompass.fi"
             target="_blank"
             rel="noopener noreferrer"
-            className="relative z-20 self-start font-mono text-xs tracking-wide text-muted uppercase underline underline-offset-4 hover:text-ink"
+            className="relative z-20 font-mono text-xs tracking-wide text-muted uppercase underline underline-offset-4 hover:text-ink self-start"
           >
             Rate your strategies on YieldCompass ↗
           </a>
@@ -700,20 +724,51 @@ function buildSlides(w: WrappedData): Slide[] {
     })
   }
 
-  if (b && b.rwa.assets.length) {
+  if (b && b.staking.tokens.length) {
+    const t = b.staking.tokens
     slides.push({
-      key: 'rwa',
+      key: 'staking',
       surface: 'paper',
       content: (
         <>
-          <Eyebrow>Real-world assets</Eyebrow>
-          <Hero fit={String(b.rwa.assets.length).length}>
-            <CountUp value={formatNumber(b.rwa.assets.length)} />
+          <Eyebrow>Liquid staking</Eyebrow>
+          <Hero fit={String(t.length).length}>
+            <CountUp value={formatNumber(t.length)} />
           </Hero>
           <Say>
-            {b.rwa.assets.length === 1 ? 'real-world asset' : 'kinds of real-world assets'}, on chain. <Em>Warren Buffett would approve.</Em>
+            liquid staking {t.length === 1 ? 'token' : 'tokens'}
+            {b.staking.kysol ? <>, kySOL restaked with <Em>Kyros</Em> among them</> : null}. <Em>Your SOL kept earning.</Em>
           </Say>
-          <Chips items={b.rwa.assets} />
+          <TokenList tokens={t} />
+          <Gap />
+          <div className="flex flex-wrap gap-x-5 gap-y-2">
+            <a href="https://app.sanctum.so" target="_blank" rel="noopener noreferrer" className="relative z-20 font-mono text-xs tracking-wide text-muted uppercase underline underline-offset-4 hover:text-ink">
+              Find LSTs on Sanctum ↗
+            </a>
+            <a href="https://kyros.fi" target="_blank" rel="noopener noreferrer" className="relative z-20 font-mono text-xs tracking-wide text-muted uppercase underline underline-offset-4 hover:text-ink">
+              Restake with Kyros ↗
+            </a>
+          </div>
+        </>
+      ),
+    })
+  }
+
+  if (b && b.rwa.tokens.length) {
+    const t = b.rwa.tokens
+    slides.push({
+      key: 'rwa',
+      surface: 'night',
+      content: (
+        <>
+          <Eyebrow>Real-world assets</Eyebrow>
+          <Hero fit={String(t.length).length}>
+            <CountUp value={formatNumber(t.length)} />
+          </Hero>
+          <Say>
+            real-world {t.length === 1 ? 'asset' : 'assets'} traded on chain. <Em>Warren Buffett would approve.</Em>
+          </Say>
+          <TokenList tokens={t} />
         </>
       ),
     })
@@ -727,56 +782,63 @@ function buildSlides(w: WrappedData): Slide[] {
       surface: 'alarm',
       content: (
         <>
-          <Eyebrow>Hack survivor</Eyebrow>
-          <Struck names={h.map((x) => x.name)} />
-          <Hero fit={formatUsd(lost, true).length} max={120}>
-            <span className="text-[#ff6b57]">{formatUsd(lost, true)}</span>
+          <Eyebrow>Hacks you went through</Eyebrow>
+          <Hero fit={String(h.length).length + 6} max={120}>
+            <span className="text-[#ff6b57]">
+              {h.length} {h.length === 1 ? 'hack' : 'hacks'}
+            </span>
           </Hero>
           <Say>
             {h.length === 1 ? (
               <>
-                drained from <Em>{h[0].name}</Em> on {shortDay(h[0].day)}. You used it before the exploit. <Em>You made it out.</Em>
+                <Em>{h[0].name}</Em> got exploited on {shortDay(h[0].day)}, after you used it. {formatUsd(h[0].lost, true)} drained.
               </>
             ) : (
               <>
-                drained from {h.length} apps you used before their exploits. <Em>You made it out.</Em>
+                hit apps you used this year. {formatUsd(lost, true)} drained in all.
               </>
             )}
           </Say>
-          {h.length > 1 && (
-            <>
-              <Gap />
-              <Receipt max={h.length} rows={h.map((x): Row => [x.name, `${shortDay(x.day)} · −${formatUsd(x.lost, true)}`])} />
-            </>
-          )}
+          <HackList items={h} />
         </>
       ),
     })
   }
 
-  if (b && (b.seeker.genesis || b.seeker.skr)) {
+  if (b) {
+    const has = b.seeker.genesis || b.seeker.skr
     slides.push({
       key: 'seeker',
       surface: 'paper',
       content: (
         <>
+          <img src="/apps/solanamobile.com.png" alt="Seeker" className="mb-4 h-14 w-14 rounded-full" />
           <Eyebrow>Seeker</Eyebrow>
-          <Hero fit={b.seeker.genesis ? 7 : 3} max={120}>
-            {b.seeker.genesis ? 'Genesis' : 'SKR'}
+          <Hero fit={b.seeker.genesis ? 7 : has ? 3 : 7} max={120}>
+            {b.seeker.genesis ? 'Genesis' : has ? 'SKR' : 'Not yet'}
           </Hero>
           <Say>
             {b.seeker.genesis ? (
               <>
                 You carry Solana in your pocket. <Em>Seeker</Em> owner.
               </>
-            ) : (
+            ) : has ? (
               <>
                 You got <Em>SKR</Em>, the Seeker phone’s token.
+              </>
+            ) : (
+              <>
+                No Seeker in your wallet this year. <Em>Solana fits in a pocket.</Em>
               </>
             )}
           </Say>
           <Gap />
           <Receipt rows={[['Seeker Genesis Token', b.seeker.genesis ? 'In your wallet' : 'Not yet'], ['SKR', b.seeker.skr ? 'Received' : 'None']]} />
+          {!b.seeker.genesis && (
+            <a href="https://solanamobile.com" target="_blank" rel="noopener noreferrer" className="relative z-20 font-mono text-xs tracking-wide text-muted uppercase underline underline-offset-4 hover:text-ink mt-5 self-start">
+              Meet Seeker ↗
+            </a>
+          )}
         </>
       ),
     })
@@ -934,9 +996,10 @@ function cardOptions(w: WrappedData): CardStat[] {
     ticked > 0 && cardStat('Checklist', `${ticked}/${s.checks.length}`),
     o && o.icos.length > 0 && cardStat('ICOs joined', o.icos.length),
     firsts.length > 0 && cardStat('Part of history', list(firsts)),
-    b && b.smart.strategies.length > 0 && cardStat('Smart investor', b.smart.kysol ? 'kySOL' : list(b.smart.strategies.slice(0, 2))),
-    b && b.hacks.length > 0 && cardStat('Hack survivor', list(b.hacks.map((h) => h.name))),
-    b && b.rwa.assets.length > 0 && cardStat('Real-world assets', b.rwa.assets.length),
+    b && b.smart.strategies.length > 0 && cardStat('Smart investor', list(b.smart.strategies.slice(0, 2).map((x) => x.name))),
+    b && b.staking.tokens.length > 0 && cardStat('Liquid staking', list(b.staking.tokens.slice(0, 2).map((x) => x.symbol))),
+    b && b.hacks.length > 0 && cardStat('Hacks', list(b.hacks.map((h) => h.name))),
+    b && b.rwa.tokens.length > 0 && cardStat('Real-world assets', list(b.rwa.tokens.slice(0, 2).map((x) => x.symbol))),
     b && (b.seeker.genesis || b.seeker.skr) && cardStat('Seeker', b.seeker.genesis ? 'Genesis' : 'SKR'),
     b && b.privacy.transactions > 0 && cardStat('Private txs', b.privacy.transactions),
   ]
@@ -995,9 +1058,6 @@ function Checklist({ checks }: { checks: WrappedData['solana']['checks'] }) {
 }
 
 /* ---------- Share card ---------- */
-
-/** Where the last slide sends people next: the ownership coins live on Spark */
-const SPARK_APP = 'https://app.justspark.fun/GmhCYpqVxUFwtcepZ7equctmxPKXH1GNQqhSEukjmPgj'
 
 function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; persona: ReturnType<typeof persona>; options: CardStat[]; initial: string[] }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -1129,10 +1189,7 @@ function ShareCard({ w, persona: p, options, initial }: { w: WrappedData; person
         </Button>
       </div>
       {!isPhone() && <p className="mt-3 text-center text-xs text-muted">Share on X copies the card: paste it into your post.</p>}
-      <Button variant="dark" href={SPARK_APP} className="relative z-20 mt-4 w-full">
-        Check what's new on ownership coins
-        <ArrowUpRight />
-      </Button>
+      <SurpriseButton />
     </div>
   )
 }
@@ -1271,40 +1328,60 @@ function ExhibitImage({ images, label, cutout }: { images: string[]; label: stri
   )
 }
 
-/** The exploited apps' logos, struck through in red and overlapping, stamped SURVIVED */
-function Struck({ names }: { names: string[] }) {
-  const size = names.length > 2 ? 48 : 60
+/** The exploits that hit the wallet's apps: the app's logo struck in red, the day, what was drained */
+function HackList({ items, max = 6 }: { items: { name: string; day: string; lost: number }[]; max?: number }) {
+  const shown = items.slice(0, items.length > max ? max - 1 : max)
   return (
-    <div className="mt-5 flex items-center">
-      {names.map((name, i) => (
-        <span
-          key={name}
-          className="relative shrink-0 rounded-[14px] ring-4 ring-[#0c0c0c]"
-          style={{ marginLeft: i ? -size / 6 : 0, zIndex: names.length - i }}
-        >
-          <span className="block opacity-75 grayscale">
-            <AppLogo name={name} size={size} />
+    <div className="mt-5 grid gap-1.5">
+      {shown.map((x) => (
+        <div key={x.name} className="flex min-w-0 items-center gap-3 rounded-xl bg-surface px-2.5 py-2 ring-1 ring-[#ff6b57]/20">
+          <span className="relative shrink-0">
+            <span className="block opacity-75 grayscale">
+              <AppLogo name={x.name} size={30} />
+            </span>
+            <svg viewBox="0 0 40 40" className="absolute inset-0 h-[30px] w-[30px]" aria-hidden="true">
+              <path d="M7 33 33 7" stroke="#ff6b57" strokeWidth={4} strokeLinecap="round" />
+            </svg>
           </span>
-          <svg viewBox="0 0 40 40" className="absolute inset-0" style={{ width: size, height: size }} aria-hidden="true">
-            <path d="M7 33 33 7" stroke="#ff6b57" strokeWidth={3.2} strokeLinecap="round" />
-          </svg>
-        </span>
+          <span className="min-w-0 flex-1 truncate text-[15px] font-bold">{x.name}</span>
+          <span className="shrink-0 font-mono text-[11.5px] text-muted">{shortDay(x.day)}</span>
+          <span className="w-[4.5rem] shrink-0 text-right font-mono text-[12px] font-medium text-[#ff6b57]">−{formatUsd(x.lost, true)}</span>
+        </div>
       ))}
-      <span className="ml-4 shrink-0 -rotate-6 rounded-lg border-[3px] border-brand px-2 py-1 font-mono text-sm font-bold tracking-[0.2em] text-brand uppercase">
-        Survived
-      </span>
+      {items.length > shown.length && <span className="px-2.5 font-mono text-xs text-muted">+{items.length - shown.length} more</span>}
     </div>
   )
 }
 
-function Chips({ items }: { items: string[] }) {
+/** Chips with a logo: the strategies of the Smart investor slide */
+function LogoChips({ items }: { items: { label: string; images: string[] }[] }) {
   return (
     <div className="mt-5 flex flex-wrap gap-1.5">
       {items.map((x) => (
-        <span key={x} className="rounded-full bg-surface px-3 py-1 text-sm font-medium">
-          {x}
+        <span key={x.label} className="inline-flex items-center gap-2 rounded-full bg-surface py-1 pr-3 pl-1 text-sm font-medium">
+          <TokenImage images={x.images} label={x.label} className="h-6 w-6 text-[11px]" />
+          {x.label}
         </span>
       ))}
+    </div>
+  )
+}
+
+/** Tokens with their logo, two columns, the most traded first; past `max`, a count of the rest */
+function TokenList({ tokens, max = 8 }: { tokens: { mint: string; symbol: string; images: string[]; held: boolean }[]; max?: number }) {
+  const shown = tokens.slice(0, tokens.length > max ? max - 1 : max)
+  return (
+    <div className="mt-5 grid grid-cols-2 gap-1.5">
+      {shown.map((t) => (
+        <span key={t.mint} className="flex min-w-0 items-center gap-2 rounded-xl bg-surface px-2 py-1.5">
+          <TokenImage images={t.images} label={t.symbol} className="h-7 w-7 text-xs" />
+          <span className="min-w-0 truncate text-sm font-bold">{t.symbol}</span>
+          {t.held && <span className="ml-auto shrink-0 font-mono text-[10px] text-muted uppercase">Held</span>}
+        </span>
+      ))}
+      {tokens.length > shown.length && (
+        <span className="flex items-center rounded-xl px-2 py-1.5 font-mono text-xs text-muted">+{tokens.length - shown.length} more</span>
+      )}
     </div>
   )
 }
@@ -1369,6 +1446,20 @@ const APP_SITES: Record<string, string> = {
   Phygitals: 'phygitals.com',
   'Rip Cars': 'ripcars.io',
   Avici: 'avici.money',
+  'Avici · Tria': 'avici.money',
+  'Step Finance': 'step.finance',
+  StakeNova: 'stakenova.fun',
+  DeFiTuna: 'defituna.com',
+  Allbridge: 'allbridge.io',
+  FlashTrade: 'flash.trade',
+  Vanish: 'vanish.trade',
+  Loopscale: 'loopscale.com',
+  Cyber: 'cyber.co',
+  DiversiFi: 'diversifi.trade',
+  GMX: 'gmx.io',
+  Lavarage: 'lavarage.xyz',
+  MimiKrew: 'mimikrew.xyz',
+  Dominion: 'dominion.market',
 }
 
 /** Loads the logos of the apps slide as soon as the data is in, so they are cached before the slide shows */

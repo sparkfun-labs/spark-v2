@@ -53,7 +53,10 @@ const QUOTE_MINTS = new Set([USDC, USDT, SOL_MINT])
 /** Accounts that give away a protocol with no program of its own */
 const STONKFUN_CONFIG = '6BwHHDg3u1854jC8PDLXvR4spTcLNaoBxLJNGC4nTESt' // StonkFun's Raydium LaunchLab platform config
 const CC_GACHA = 'GachaNgyXTU3zFogQ8Z5jR2BLXs8215X2AtEH18VxJq3' // Collector Crypt's pack sales wallet
-const MARKERS = new Set([STONKFUN_CONFIG, CC_GACHA])
+// MimiKrew, collective Pokémon packs opened on Collector Crypt: no program of its own, but this account pays the
+// fees of every pool deposit and card purchase its users sign (custody-v1, seen on mainnet on 2026-12-18)
+const MIMIKREW_FEE_PAYER = 'FEEf7NNvWFgpF8V4edoJGdCjoCdpkfwHSnSsy4sMJg1n'
+const MARKERS = new Set([STONKFUN_CONFIG, CC_GACHA, MIMIKREW_FEE_PAYER])
 
 /**
  * Ripping: platforms selling packs of vaulted collectibles (graded cards, toy cars, Lego) as Metaplex Core assets.
@@ -67,8 +70,10 @@ const RIPPING = [
   { name: 'Phygitals', treasury: PHYGITALS_TREASURY, collections: ['phygZDQZJZVHvJGYPGoKPYUtXw7mstSYtTtcuh8LJcC'], authorities: [] as string[] },
   // Rip Cars' update authority signs every collection it vaults (Hot Wheels, Bricks...)
   { name: 'Rip Cars', treasury: RIP_CARS_TREASURY, collections: [] as string[], authorities: ['NgweKrMaBRhvjJLF7kMtnegdPkTmWRZEFBPNq7YTGs3'] },
+  // Pools pay out to many wallets: its transactions are told by their fee payer. Its cards are Collector Crypt's.
+  { name: 'MimiKrew', treasury: '', marker: MIMIKREW_FEE_PAYER, collections: [] as string[], authorities: [] as string[] },
 ]
-const TREASURIES = new Set(RIPPING.map((r) => r.treasury))
+const TREASURIES = new Set(RIPPING.map((r) => r.treasury).filter(Boolean))
 
 /** Programs worth naming. Infrastructure (compute budget, token, system, memo) is not an app. */
 const APPS: Record<string, string> = {
@@ -958,10 +963,12 @@ async function ripping(url: string, txs: Tx[], collectibles: OwnedAsset[] | null
     for (const tx of txs) {
       if (tx.failed || !tx.signer) continue
       const dollars = dollarsOf(tx, solPrice)
-      if (tx.toTreasury.has(r.treasury) && dollars < 0) {
+      const into = 'marker' in r && r.marker ? tx.marks.has(r.marker) : tx.toTreasury.has(r.treasury)
+      const outOf = 'marker' in r && r.marker ? tx.marks.has(r.marker) : tx.fromTreasury.has(r.treasury)
+      if (into && dollars < 0) {
         packs++
         spent -= dollars
-      } else if (tx.fromTreasury.has(r.treasury) && dollars > 0) {
+      } else if (outOf && dollars > 0) {
         soldBack++
         recovered += dollars
         if (tx.accounts) sold.push({ platform: r, dollars, accounts: tx.accounts })
@@ -1088,7 +1095,7 @@ const CHECKS: Check[] = [
     },
     mints: [DINO],
   },
-  { id: 'pokemon-gacha', label: 'Ripped a Pokémon pack (Collector Crypt, Phygitals)', match: boughtPack(CC_GACHA, PHYGITALS_TREASURY) },
+  { id: 'pokemon-gacha', label: 'Ripped a Pokémon pack (Collector Crypt, Phygitals, MimiKrew)', match: either(boughtPack(CC_GACHA, PHYGITALS_TREASURY), (tx) => tx.signer && tx.marks.has(MIMIKREW_FEE_PAYER)) },
   { id: 'ripcars-gacha', label: 'Ripped a Rip Cars or Lego pack', match: boughtPack(RIP_CARS_TREASURY) },
   { id: 'pump', label: 'Pump coin trader', match: () => false },
   { id: 'meteora-lp', label: 'Meteora LP', match: (tx) => METEORA.some((p) => tx.lp.has(p)) },
@@ -1191,22 +1198,14 @@ const PRIME = '3b8X44fLF9ooXaUm3hhSgjpmVs6rZZ3pPoGnGahc3Uu7'
 
 type Usage = { name: string; programs?: string[]; mints?: string[] }
 
-/** Yield strategies YieldCompass rates, by the protocol's own token or program */
-const YIELD_STRATEGIES: Usage[] = [
-  { name: 'Kyros', mints: [KYSOL] },
-  { name: 'Jito', mints: [JITOSOL] },
-  { name: 'Marinade', mints: [MSOL] },
-  { name: 'Kamino', programs: KAMINO_LEND },
-  { name: 'Maple', mints: [SYRUP_USDC] },
-  { name: 'OnRe', mints: [ONYC] },
-]
-
-/** Real-world assets beyond tokenized stocks: treasuries, reinsurance, credit, home equity */
-const RWA_TOKENS: Usage[] = [
-  { name: 'Ondo USDY', mints: [USDY] },
-  { name: 'OnRe ONyc', mints: [ONYC] },
-  { name: 'Maple syrupUSDC', mints: [SYRUP_USDC] },
-  { name: 'Figure PRIME', mints: [PRIME] },
+/** Yield strategies YieldCompass rates, by the protocol's own token or program; the logo is its token's, or a local one */
+const YIELD_STRATEGIES: (Usage & { logo: string })[] = [
+  { name: 'Kyros', mints: [KYSOL], logo: KYSOL },
+  { name: 'Jito', mints: [JITOSOL], logo: '/apps/jito.network.png' },
+  { name: 'Marinade', mints: [MSOL], logo: MSOL },
+  { name: 'Kamino', programs: KAMINO_LEND, logo: '/apps/kamino.com.png' },
+  { name: 'Maple', mints: [SYRUP_USDC], logo: SYRUP_USDC },
+  { name: 'OnRe', mints: [ONYC], logo: ONYC },
 ]
 
 /** Privacy apps: Privacy Cash's shielded pool, and apps running on Arcium's encrypted execution (Umbra...) */
@@ -1215,12 +1214,33 @@ const PRIVACY: Usage[] = [
   { name: 'Arcium', programs: ['Arcj82pX7HxYKLR92qvgZUAd7vGS1k4hQvAFcPATFdEQ'] },
 ]
 
-/** 2026's Solana exploits. Rain's card programs hold Avici's card balances. `at` is the day of the exploit (UTC). */
+/**
+ * 2026's Solana exploits where users' funds sat in the hacked product, from the user's research of 2026-12-17
+ * (DefiLlama, SlowMist, rekt, post-mortems). Program ids and mints checked on mainnet on 2026-12-18. Left out:
+ * prop AMMs reached through aggregators (GoonFi, Aquifer: the market maker's funds), Raydium's retired AMM v3 and
+ * Across' relayer (no user funds), Coffer and the WAX bridge (a few dollars on Solana), Degen Coin Flip (no program
+ * found). Rain's card programs hold Avici's and Tria's card balances. `at` is the day of the exploit (UTC).
+ */
 const HACKS: (Usage & { at: number; lost: number })[] = [
-  { name: 'Drift', at: Date.UTC(2026, 3, 1) / 1000, lost: 280_000_000, programs: ['dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH'] },
-  { name: 'Avici', at: Date.UTC(2026, 7, 28) / 1000, lost: 500_000, programs: ['26DkA98jjctzPkBEteUsN935CR4dsKx3XvjrtE7MeL4a', '3zVB27Gap6fbxpAcV2hsBBUcV3vRjkCikBXREiyBzDuc'] },
+  { name: 'Step Finance', at: Date.UTC(2026, 0, 31) / 1000, lost: 27_000_000, programs: ['Stk5NCWomVN3itaFjLu382u9ibb5jMSHEsh6CuhaGjB'], mints: ['StepAscQoEioFxxWGnh2sLBDFp9d8rvKz2Yp39iDpyT', 'xStpgUCss9piqeFUk2iLVcvJEGhAdJxJQuwLkXP555G'] },
+  { name: 'StakeNova', at: Date.UTC(2026, 1, 27) / 1000, lost: 137_000, programs: ['C2Pih4xC7qtZ1PPuQhP1cH3fmQxM4gHYFJupkHLySLcJ'], mints: ['noVAT4aYxYeKBLuPXG58FngNnnKEQxt4RZtu8f3wFLE'] },
+  { name: 'Drift', at: Date.UTC(2026, 3, 1) / 1000, lost: 285_000_000, programs: ['dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH'] },
+  { name: 'DeFiTuna', at: Date.UTC(2026, 6, 16) / 1000, lost: 580_000, programs: ['tuna4uSQZncNeeiAMKbstuxA9CUkHH6HmC64wgmnogD'] },
+  { name: 'Allbridge', at: Date.UTC(2026, 6, 19) / 1000, lost: 1_650_000, programs: ['BrdgN2RPzEMWF96ZbnnJaUtQDQx7VRXYaHHbYCBvceWB'] },
+  { name: 'FlashTrade', at: Date.UTC(2026, 6, 21) / 1000, lost: 98_000, programs: ['FLASH6Lo6h3iasJKWDs2F8TkW2UKf3s15C8PMGuVfgBn'] },
+  { name: 'Avici · Tria', at: Date.UTC(2026, 7, 28) / 1000, lost: 1_100_000, programs: ['26DkA98jjctzPkBEteUsN935CR4dsKx3XvjrtE7MeL4a', '3zVB27Gap6fbxpAcV2hsBBUcV3vRjkCikBXREiyBzDuc'] },
+  // Dominion's SILV silver token: treasury keys compromised, the stolen SILV dumped (Dominion shut down in October)
+  { name: 'Dominion', at: Date.UTC(2026, 8, 11) / 1000, lost: 238_000, mints: ['SiLVFMgD3eD2rgK628NbTBq9MnuJF5FW2CRaVyTB35L'] },
+  { name: 'Vanish', at: Date.UTC(2026, 8, 20) / 1000, lost: 335_000, programs: ['vanshF62ku4jVVdf8DS47SXuJC1rq8qokGSANAomhey'] },
+  { name: 'Loopscale', at: Date.UTC(2026, 10, 1) / 1000, lost: 933_000, programs: ['1oopBoJG58DgkUVKkEzKgyG9dvRmpgeEm1AVjoHkF78'] },
+  // Unbacked CYBER minted on Solana through a forged LayerZero message, then sold
+  { name: 'Cyber', at: Date.UTC(2026, 10, 21) / 1000, lost: 1_100_000, mints: ['5gzCDgVf5Nk6gosa5dpYZV6P6RiAytvCyQUaMwAVyf8z'] },
+  { name: 'DiversiFi', at: Date.UTC(2026, 10, 27) / 1000, lost: 353_000, programs: ['3vyr9DRfMZb2KvUQdnps7YG3PY38XdguLBQaJ2DFkSxk'] },
+  { name: 'GMX', at: Date.UTC(2026, 11, 5) / 1000, lost: 420_000, programs: ['Gmso1uvJnLbawvw7yezdfCDcPydwW2s2iqG3w6MDucLo'] },
   { name: 'Hylo', at: Date.UTC(2026, 11, 11) / 1000, lost: 9_860_000, programs: HYLO, mints: HYLO_MINTS },
-  { name: 'Omnipair', at: Date.UTC(2026, 11, 14) / 1000, lost: 155_000, programs: [OMNIPAIR] },
+  { name: 'Omnipair', at: Date.UTC(2026, 11, 14) / 1000, lost: 165_000, programs: [OMNIPAIR] },
+  // Its staking pools' lending side: the pools' receipt tokens, lstSOL and the USDC one
+  { name: 'Lavarage', at: Date.UTC(2026, 11, 14) / 1000, lost: 262_000, programs: ['85vAnW1P89t9tdNddRGk6fo5bDxhYAY854NfVJDqzf7h'], mints: ['1stqQC3rTGhCwsXsXqF8qEwz7LQ2euK858V7adB7gaQ', 'usd17M4wqDEpKvukyJVA9BuW8SVcugq8Kw31x22Pqc9'] },
 ]
 
 const uses = (u: Usage) => (tx: Tx) => !tx.failed && (!!u.programs?.some((p) => tx.all.has(p)) || !!u.mints?.some((m) => tx.tokens.has(m)))
@@ -1237,52 +1257,84 @@ export type WrappedBadges = {
     bricks: boolean
     cards: { hotWheels: RipCard | null; bricks: RipCard | null }
   }
-  /** kySOL, Kyros' restaked SOL, and the yield strategies rated by YieldCompass the wallet used */
-  smart: { kysol: boolean; strategies: string[] }
+  /** The yield strategies rated by YieldCompass the wallet used, with their logo */
+  smart: { strategies: { name: string; images: string[] }[] }
+  /** Liquid staking tokens traded or held (Sanctum's list and kySOL), and whether it used Sanctum's own programs */
+  staking: { tokens: BadgeToken[]; kysol: boolean; sanctum: boolean }
   /** Exploited protocols the wallet used before the exploit */
   hacks: { name: string; day: string; lost: number }[]
   seeker: { genesis: boolean; skr: boolean }
   privacy: { apps: string[]; transactions: number }
-  /** Real-world assets bought this year or held today, tokenized stocks included */
-  rwa: { assets: string[] }
+  /** Real-world assets traded this year or held today, tokenized stocks included */
+  rwa: { tokens: BadgeToken[] }
 }
 
 function badges(
   txs: Tx[],
   held: Held | null,
-  found: { dino: boolean; rip: Omit<WrappedBadges['history'], 'dino'>; genesis: boolean; stocks: boolean },
+  found: { dino: boolean; rip: Omit<WrappedBadges['history'], 'dino'>; genesis: boolean; tokens: Awaited<ReturnType<typeof walletTokens>> },
 ): WrappedBadges {
+  const logo = (l: string) => (l.startsWith('/') ? [l] : (found.tokens.icons.get(l) ?? []))
   const used = (u: Usage) => holds(u, held) || txs.some(uses(u))
   const privateTxs = txs.filter((tx) => PRIVACY.some((u) => uses(u)(tx)))
   return {
     history: { dino: found.dino, ...found.rip },
-    smart: { kysol: used(YIELD_STRATEGIES[0]), strategies: YIELD_STRATEGIES.filter(used).map((u) => u.name) },
+    smart: { strategies: YIELD_STRATEGIES.filter(used).map((u) => ({ name: u.name, images: logo(u.logo) })) },
+    staking: {
+      tokens: found.tokens.lst,
+      kysol: found.tokens.lst.some((t) => t.mint === KYSOL),
+      sanctum: txs.some(uses({ name: 'Sanctum', programs: SANCTUM })),
+    },
     hacks: HACKS.filter((h) => txs.some((tx) => tx.blockTime < h.at && uses(h)(tx))).map((h) => ({ name: h.name, day: day(h.at), lost: h.lost })),
     seeker: { genesis: found.genesis, skr: used({ name: 'SKR', mints: [SKR] }) },
     privacy: { apps: PRIVACY.filter((u) => privateTxs.some(uses(u))).map((u) => u.name), transactions: privateTxs.length },
-    rwa: { assets: [...(found.stocks ? ['Tokenized stocks'] : []), ...RWA_TOKENS.filter(used).map((u) => u.name)] },
+    rwa: { tokens: found.tokens.rwa },
   }
 }
 
 /** Tokenized stocks (xStocks, Sunrise/Backpack Securities, Ondo...): Jupiter tags them "stocks" once verified */
 const isStock = (t: JupiterToken | undefined) => !!t?.tags?.includes('stocks') && t.tags.includes('verified')
 
-/** Transactions that bought a tokenized stock, and whether the wallet holds one today */
-async function tokenizedStocks(txs: Tx[], held: Held | null, jupiter: JupiterLookup) {
-  const received = new Set<string>()
+/** A token the wallet traded this year or holds today, with its logo */
+export type BadgeToken = { mint: string; symbol: string; images: string[]; held: boolean }
+
+/** Real-world assets Jupiter doesn't tag "rwa": treasuries, reinsurance, credit, home equity */
+const RWA_MINTS = [USDY, ONYC, SYRUP_USDC, PRIME]
+/** Mints looked up on every wallet, for the logos of the yield strategies */
+const STRATEGY_MINTS = [KYSOL, JITOSOL, MSOL, SYRUP_USDC, ONYC]
+
+/**
+ * The tokens the wallet moved this year or holds today, sorted out with Jupiter's tags: tokenized stocks (and the
+ * transactions that bought one), real-world assets, and liquid staking tokens (Sanctum's list, tagged "lst", plus
+ * kySOL, Kyros' restaked SOL). Each list goes from the most traded token to the least.
+ */
+async function walletTokens(txs: Tx[], held: Held | null, jupiter: JupiterLookup) {
+  const moves = new Map<string, number>()
   for (const tx of txs) {
     if (tx.failed) continue
-    for (const [mint, m] of tx.tokens) if (!QUOTE_MINTS.has(mint) && m.decimals > 0 && delta(m) > 0n) received.add(mint)
+    for (const [mint, m] of tx.tokens) if (!QUOTE_MINTS.has(mint) && m.decimals > 0 && delta(m) !== 0n) moves.set(mint, (moves.get(mint) ?? 0) + 1)
   }
-  const holding = [...(held ?? [])].filter(([, h]) => h.ui > 0).map(([mint]) => mint)
+  const holding = new Set([...(held ?? [])].filter(([, h]) => h.ui > 0).map(([mint]) => mint))
+  const known = [...RWA_MINTS, KYSOL].filter((m) => moves.has(m) || holding.has(m))
   // Busy wallets touch thousands of coins: the most recent ones are looked up
-  const tokens = await jupiter([...received].reverse().slice(0, 400).concat(holding.slice(0, 100)))
+  const tokens = await jupiter([...known, ...STRATEGY_MINTS, ...[...moves.keys()].reverse().slice(0, 400), ...[...holding].slice(0, 100)])
   const stocks = new Set([...tokens.values()].filter(isStock).map((t) => t.id))
+  const list = (keep: (t: JupiterToken) => boolean): BadgeToken[] =>
+    [...tokens.values()]
+      .filter((t) => (moves.has(t.id) || holding.has(t.id)) && keep(t))
+      .sort((a, b) => (moves.get(b.id) ?? 0) - (moves.get(a.id) ?? 0))
+      .map((t) => ({ mint: t.id, symbol: t.symbol ?? shortMint(t.id), images: t.icon ? [t.icon] : [], held: holding.has(t.id) }))
   return {
-    count: txs.filter((tx) => !tx.failed && [...tx.tokens].some(([mint, m]) => stocks.has(mint) && delta(m) > 0n)).length,
-    held: holding.some((mint) => stocks.has(mint)),
+    stocks: {
+      count: txs.filter((tx) => !tx.failed && [...tx.tokens].some(([mint, m]) => stocks.has(mint) && delta(m) > 0n)).length,
+      held: [...holding].some((mint) => stocks.has(mint)),
+    },
+    rwa: list((t) => isStock(t) || !!t.tags?.includes('rwa') || RWA_MINTS.includes(t.id)),
+    lst: list((t) => !!t.tags?.includes('lst') || t.id === KYSOL),
+    icons: new Map([...tokens.values()].filter((t) => t.icon).map((t) => [t.id, [t.icon!]])),
   }
 }
+const shortMint = (m: string) => `${m.slice(0, 4)}…`
 
 /**
  * Transfers to SwissBorg. SwissBorg sweeps a deposit address to its hot wallet right after funds land, so for each
@@ -1577,9 +1629,9 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
   const solNow = solToday ?? (solHistory?.size ? [...solHistory.values()].at(-1)! : null)
   const solPrice: SolPrice | null = solNow ? (t) => solHistory?.get(day(t)) ?? solNow : null
 
-  const [trades, stocks, swissborg, rip, ripCars, genesis] = await Promise.all([
+  const [trades, tokens, swissborg, rip, ripCars, genesis] = await Promise.all([
     held && solPrice ? withCharts(env.COINGECKO_API_KEY, bestAndWorst(read.txs, held, solPrice)).catch(() => null) : null,
-    tokenizedStocks(read.txs, held, jupiter).catch(() => ({ count: 0, held: false })),
+    walletTokens(read.txs, held, jupiter).catch(() => ({ stocks: { count: 0, held: false }, rwa: [], lst: [], icons: new Map<string, string[]>() })),
     swissborgDeposits(url, read.txs).catch(() => 0),
     ripping(url, read.txs, collectibles, solPrice).catch(() => ({ platforms: [], hit: null })),
     ripCarsCollections(url, wallet, read.txs, collectibles).catch(() => ({ hotWheels: false, bricks: false, cards: { hotWheels: null, bricks: null } })),
@@ -1588,7 +1640,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
 
   const checks = checklist(read.txs, held, {
     pump: { count: summary.pumpTokens, unit: 'coin' },
-    stocks,
+    stocks: tokens.stocks,
     swissborg: { count: swissborg, unit: 'deposit' },
     // 01Resolved counts every ICO the wallet joined, beyond the transactions read
     metadao: { count: ownership?.icos.length ?? 0, unit: 'ICO', held: !!ownership?.holdings.length },
@@ -1642,7 +1694,7 @@ export async function computeWrapped(env: Env, wallet: string): Promise<Wrapped>
         dino: checks.some((c) => c.id === 'dino' && (c.count > 0 || c.held)),
         rip: ripCars,
         genesis,
-        stocks: stocks.count > 0 || stocks.held,
+        tokens,
       }),
     },
     ownership,
@@ -1682,7 +1734,7 @@ export const onRequestPost = async ({ request, env, waitUntil }: { request: Requ
 
   const edge = (caches as unknown as { default: Cache }).default
   // Bump the version when the result changes shape or gains data, so cached results are not served
-  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v17/${YEAR}/${wallet}`)
+  const key = new Request(`${new URL(request.url).origin}/api/wrapped/cache/v20/${YEAR}/${wallet}`)
   const hit = await edge.match(key)
   if (hit)
     return new Response(hit.body, {

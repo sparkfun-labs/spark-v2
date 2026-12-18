@@ -353,3 +353,52 @@
   border-radius: 12px !important;
   font-family: var(--font-sans) !important;
 }
+
+/* Copy image (src/lib/snapshot.ts): the copy of a slide is drawn with every animation at its end */
+.snapshotting,
+.snapshotting * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* The Wrapped's surprise (src/components/WrappedSurprise.tsx): a button that buzzes now and then, glows and shines */
+@keyframes surprise-buzz {
+  0%, 80%, 100% { transform: translate3d(0, 0, 0) rotate(0); }
+  82% { transform: translate3d(-3px, 0, 0) rotate(-1deg); }
+  84% { transform: translate3d(3px, 0, 0) rotate(1deg); }
+  86% { transform: translate3d(-3px, 0, 0) rotate(-1deg); }
+  88% { transform: translate3d(3px, 0, 0) rotate(0.6deg); }
+  90% { transform: translate3d(-1px, 0, 0) rotate(0); }
+}
+@keyframes surprise-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(245 145 34 / 0.55), 0 10px 30px -10px rgb(248 94 27 / 0.7); }
+  50% { box-shadow: 0 0 0 7px rgb(245 145 34 / 0), 0 12px 38px -8px rgb(248 94 27 / 0.95); }
+}
+@keyframes surprise-shine {
+  from { transform: translateX(-150%) skewX(-20deg); }
+  to { transform: translateX(350%) skewX(-20deg); }
+}
+.surprise-buzz { animation: surprise-buzz 2.6s ease-in-out infinite, surprise-glow 2.6s ease-in-out infinite; }
+.surprise-shine::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 35%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.6), transparent);
+  animation: surprise-shine 2.6s ease-in-out infinite;
+}
+/* The surprise film: each bar fills over its scene, each scene's lines rise in one after the other */
+@keyframes story-bar {
+  from { width: 0; }
+  to { width: 100%; }
+}
+.story-bar { animation-name: story-bar; animation-timing-function: linear; animation-fill-mode: forwards; }
+.story-scene > * { animation: rise 0.6s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.story-scene > :nth-child(2) { animation-delay: 0.12s; }
+.story-scene > :nth-child(3) { animation-delay: 0.3s; }
+.story-scene > :nth-child(4) { animation-delay: 0.5s; }
+.story-scene > :nth-child(5) { animation-delay: 0.7s; }
+.story-scene > :nth-child(6) { animation-delay: 0.9s; }
+@media (prefers-reduced-motion: reduce) {
+  .surprise-buzz, .surprise-shine::after, .story-scene > * { animation: none; }
+}

@@ -12,6 +12,14 @@ function wrappedDevApi(env: Record<string, string>): Plugin {
   return {
     name: 'wrapped-dev-api',
     configureServer(server) {
+      // Mirrors functions/api/img.ts: the image proxy "Copy image" draws pictures through
+      server.middlewares.use('/api/img', async (req, res) => {
+        const mod = await server.ssrLoadModule('/functions/api/img.ts')
+        const out: Response = await mod.proxyImage(new URL(req.url ?? '', 'http://localhost').searchParams.get('u'))
+        res.statusCode = out.status
+        out.headers.forEach((v, k) => res.setHeader(k, v))
+        res.end(Buffer.from(await out.arrayBuffer()))
+      })
       server.middlewares.use('/api/wrapped', async (req, res) => {
         let raw = ''
         for await (const chunk of req) raw += chunk
